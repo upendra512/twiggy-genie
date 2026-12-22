@@ -255,6 +255,29 @@ async def offline(turn:Turn,text:str,profile:dict):
     if swap:
         choices=[d for d in choices if d["id"]!=cart["items"][0]["dish_id"]]
     if not choices:
+        # Never silently order a different restaurant or dish. If an exact
+        # request is infeasible, present eligible alternatives for the user.
+        alternative={k:v for k,v in filters.items() if k not in {"query","cuisine"}}
+        if qty>1 and not explicit_budget:
+            alternative["max_price"]=budget
+            protein=next((w for w in ("paneer","chicken","fish","prawn") if w in (filters.get("query","").split())),None)
+            if protein:
+                alternative["query"]=protein
+        response=await turn.call("search_restaurants",{**alternative,"limit":5})
+        options=[d for r in response["restaurants"] for d in r["matching_dishes"]]
+        if options:
+            example=sorted(options,key=lambda d:(-d["rating"],d["eta_minutes"]))[0]
+            total=example["price"]*qty
+            if qty>1 and not explicit_budget and total>budget:
+                high=total>2000
+                turn.emit({"type":"budget_review","dish_id":example["id"],"quantity":qty,
+                           "estimated_total":total,"saved_budget":budget,"high_value":high,"is_alternative":True})
+                return (f"The requested dish is unavailable. An alternative is {qty} × {example['name']} for ₹{total:,.0f}, "
+                        f"above your ₹{budget:,.0f} saved budget. "
+                        +("It also exceeds ₹2,000 and requires additional checkout confirmation. " if high else "")
+                        +"No items have been added. Would you like to change the dish, quantity, or saved budget?")
+            return (f"I couldn't find your exact request. A safe alternative is {example['name']} at ₹{example['price']} "
+                    f"({example['eta_minutes']} min). I have not added it. Would you like this instead?")
         return "I couldn't find a dish that meets all of your requirements. I will not relax allergies, diet, or budget. Would you like an alternative cuisine or a different delivery time?"
     best=sorted(choices,key=lambda d:(d["price"]*qty+cart["total"]>budget,-d["rating"],d["eta_minutes"],d["price"]))[0]
     if re.search(r"\b(show|find|recommend|suggest|browse|options)\b",q) and not re.search(r"\border\b|\badd\b|\bbuy\b",q):
