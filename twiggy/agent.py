@@ -158,11 +158,18 @@ def parse_filters(text,profile):
         if key in q:
             filters["cuisine"]=cuisine
             break
-    for word in sorted(DISH_WORDS,key=len,reverse=True):
-        if re.search(r"\b"+re.escape(word)+r"\b",q):
-            # Biryani itself is a cuisine; use it as both a preference and query.
-            filters["query"]=word
-            break
+    named_restaurant=re.search(r"\bfrom\s+(.+?)(?:,|\bwhatever\b|\bunder\b|\bwithin\b|\bplease\b|$)",text,re.I)
+    if named_restaurant and normalize(named_restaurant.group(1)) not in {"any restaurant","a restaurant","anywhere","nearby"}:
+        filters["query"]=named_restaurant.group(1).strip()
+        filters.pop("cuisine",None)
+    else:
+        terms=[word for word in sorted(DISH_WORDS,key=len,reverse=True) if re.search(r"\b"+re.escape(word)+r"(?:s|es)?\b",q)]
+        if terms:
+            primary=next((w for w in terms if w not in {"chicken","paneer","fish","prawn"}),terms[0])
+            protein=next((w for w in ("chicken","paneer","fish","prawn") if w in terms and w!=primary),None)
+            filters["query"]=" ".join(filter(None,[protein,primary]))
+        elif "dessert" in q:
+            filters["query"]="dessert"
     rating=re.search(r"(?:rating|rated)\s*(?:above|over|at least)?\s*(\d(?:\.\d)?)",q)
     if rating:
         filters["min_rating"]=float(rating.group(1))
@@ -216,15 +223,25 @@ async def offline(turn:Turn,text:str,profile:dict):
     if not specific and not re.search(r"under|budget|below|within|₹",text,re.I) and not swap:
         return "What kind of food are you craving—any dish, cuisine, or spice preference?"
     state.last_filters=filters
-    qty_match=re.search(r"\b(\d+|two|three|four)\s+(?:plates?|servings?|portions?|orders?|of|paneer|dosa|biryani|burger)",q)
+    number=r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+    qty_match=(re.search(r"\b(?:order|get|buy|add)\s+"+number+r"\b",q)
+               or re.search(r"\bfor\s+"+number+r"\b",q)
+               or re.search(r"\b"+number+r"\s+(?:plates?|servings?|portions?|orders?|of|paneer|dosa|biryanis?|burgers?)",q))
     qty=1
     if qty_match:
-        qty={"two":2,"three":3,"four":4}.get(qty_match.group(1)) or int(qty_match.group(1))
+        words={"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10}
+        qty=words.get(qty_match.group(1)) or int(qty_match.group(1))
         qty=min(50,max(1,qty))
-    if qty>1:
+    explicit_budget=bool(re.search(r"under|below|within|budget|less than|up to|₹",text,re.I))
+    if qty>1 and explicit_budget:
         filters["max_price"]=budget/qty
     result=await turn.call("search_restaurants",{**filters,"limit":20})
     choices=[d for r in result["restaurants"] for d in r["matching_dishes"]]
+    if not choices and filters.get("query") and filters.get("cuisine"):
+        # A dish can appear in a restaurant whose primary cuisine is different.
+        widened={k:v for k,v in filters.items() if k!="cuisine"}
+        result=await turn.call("search_restaurants",{**widened,"limit":20})
+        choices=[d for r in result["restaurants"] for d in r["matching_dishes"]]
     if swap:
         choices=[d for d in choices if d["id"]!=cart["items"][0]["dish_id"]]
     if not choices:
@@ -232,6 +249,14 @@ async def offline(turn:Turn,text:str,profile:dict):
     best=sorted(choices,key=lambda d:(-d["rating"],d["eta_minutes"],d["price"]))[0]
     if re.search(r"\b(show|find|recommend|suggest|browse|options)\b",q) and not re.search(r"\border\b|\badd\b|\bbuy\b",q):
         return "Here are safe options: "+"; ".join(f"{d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for d in choices[:3])+". Which would you like?"
+    quoted_total=best["price"]*qty+cart["total"]
+    if qty>1 and not explicit_budget and quoted_total>budget:
+        high=quoted_total>2000
+        turn.emit({"type":"budget_review","dish_id":best["id"],"quantity":qty,
+                   "estimated_total":quoted_total,"saved_budget":budget,"high_value":high})
+        return (f"{qty} × {best['name']} would cost ₹{quoted_total:,.0f}, exceeding your saved budget of ₹{budget:,.0f}. "
+                +("This also exceeds ₹2,000 and will require an additional checkout confirmation. " if high else "")
+                +"I have not added or ordered anything. Would you like a smaller quantity, or to update your saved budget first?")
     args={"dish_id":best["id"],"quantity":qty,"budget":budget}
     for k in ("diet","exclude_allergens"):
         if k in filters:
