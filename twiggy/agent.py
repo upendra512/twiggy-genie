@@ -67,7 +67,7 @@ class Turn:
     
     async def call(self,name,args=None):
         args=dict(args or {})
-        if name in {"search_restaurants","get_menu","add_to_cart"}:
+        if name in {"search_restaurants","get_menu","add_to_cart","preview_order"}:
             if self.state.guard_allergens:
                 args["exclude_allergens"]=sorted(set(args.get("exclude_allergens") or [])|self.state.guard_allergens)
             if self.state.guard_diet:
@@ -75,7 +75,7 @@ class Turn:
                 proposed=args.get("diet") or "nonveg"
                 args["diet"]=min((proposed,self.state.guard_diet),key=lambda d:order.get(d,3))
             if self.state.guard_budget is not None:
-                key="budget" if name=="add_to_cart" else "max_price"
+                key="budget" if name in {"add_to_cart","preview_order"} else "max_price"
                 args[key]=min(args.get(key) or self.state.guard_budget,self.state.guard_budget)
         self.calls+=1
         self.emit({"type":"tool_start","name":name,"arguments":redact(args)})
