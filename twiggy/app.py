@@ -1,0 +1,141 @@
+"""Single deployable ASGI app. Run: uvicorn twiggy.app:app."""
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated,Literal
+from fastapi import Depends,FastAPI,Header,HTTPException,Request
+from fastapi.responses import FileResponse,HTMLResponse,JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel,Field
+from twiggy import commerce
+from twiggy.auth import AuthError,Profile,create_identity,login,resolve_token
+from twiggy.catalog import get_catalog
+from twiggy.db import initialize
+from twiggy.mcp_server import MCPBearerMiddleware,mcp
+from twiggy.policy import normalize
+
+@asynccontextmanager
+async def lifespan(app):
+    initialize()
+    get_catalog()
+    async with mcp.session_manager.run():
+        yield
+
+app=FastAPI(title="Twiggy Genie",lifespan=lifespan)
+app.add_middleware(MCPBearerMiddleware)
+
+def authenticate(authorization:Annotated[str|None,Header()]=None):
+    try:
+        return resolve_token(authorization or "")
+    except AuthError as exc:
+        raise HTTPException(401,str(exc),headers={"WWW-Authenticate":"Bearer"}) from exc
+
+UserID=Annotated[str,Depends(authenticate)]
+
+@app.exception_handler(AuthError)
+async def auth_error(request:Request,exc:AuthError):
+    return JSONResponse({"error":"AUTH_ERROR","message":str(exc)},status_code=400)
+
+@app.exception_handler(commerce.CommerceError)
+async def commerce_error(request:Request,exc:commerce.CommerceError):
+    return JSONResponse({"error":exc.code,"message":str(exc)},status_code=400)
+
+def validate_city(profile:Profile):
+    if normalize(profile.city) not in get_catalog().city_centers:
+        raise HTTPException(422,"City is not in the Twiggy service area")
+
+class Signup(BaseModel):
+    email:str=Field(min_length=3,max_length=254)
+    password:str=Field(min_length=8,max_length=256)
+    profile:Profile
+
+class Login(BaseModel):
+    email:str=Field(min_length=3,max_length=254)
+    password:str=Field(min_length=1,max_length=256)
+
+@app.post("/api/eval/token")
+def eval_token(profile:Profile):
+    validate_city(profile)
+    return {"token":create_identity(profile)}
+
+@app.post("/api/auth/signup",status_code=201)
+def signup(request:Signup):
+    validate_city(request.profile)
+    return {"token":create_identity(request.profile,request.email,request.password)}
+
+@app.post("/api/auth/login")
+def login_user(request:Login):
+    return {"token":login(request.email,request.password)}
+
+@app.get("/api/profile")
+def profile(uid:UserID):
+    return commerce.profile_view(uid)
+
+@app.get("/api/health")
+def health():
+    catalog=get_catalog()
+    return {"status":"ok","restaurants":len(catalog.restaurants),"dishes":len(catalog.dishes)}
+
+@app.get("/api/restaurants")
+def restaurants(uid:UserID,query:str="",cuisine:str="",max_price:float|None=None,
+                max_eta_minutes:int|None=None,min_rating:float=0):
+    return commerce.search_restaurants(uid,query=query,cuisine=cuisine,max_price=max_price,
+                                       max_eta_minutes=max_eta_minutes,min_rating=min_rating)
+
+@app.get("/api/restaurants/{restaurant_id}/menu")
+def menu(restaurant_id:str,uid:UserID,query:str=""):
+    return commerce.get_menu(uid,restaurant_id,query=query)
+
+@app.get("/api/cart")
+def cart(uid:UserID):
+    return commerce.view_cart(uid)
+
+class CartEdit(BaseModel):
+    dish_id:str
+    quantity:int=Field(default=1,ge=0,le=50)
+    action:Literal["add","set","remove"]="add"
+    replace_dish_id:str|None=None
+    budget:float|None=Field(default=None,gt=0,le=100000,allow_inf_nan=False)
+    exclude_allergens:list[str]|None=None
+    diet:Literal["veg","jain","eggetarian","nonveg"]|None=None
+
+@app.post("/api/cart/items")
+def edit_cart(data:CartEdit,uid:UserID):
+    if data.action=="add" and data.quantity==0:
+        raise HTTPException(422,"Quantity must be positive for add")
+    return commerce.add_to_cart(uid,**data.model_dump())
+
+class Preview(BaseModel):
+    high_value_ack:bool=False
+    previous_confirmation_id:str|None=None
+
+@app.post("/api/orders/preview")
+def preview(data:Preview,uid:UserID):
+    return commerce.preview_order(uid,**data.model_dump())
+
+class Placement(BaseModel):
+    confirmation_id:str=Field(min_length=1,max_length=128)
+
+@app.post("/api/orders")
+def checkout(data:Placement,uid:UserID):
+    return commerce.place_order(uid,data.confirmation_id)
+
+@app.get("/api/orders/{order_id}")
+def track(order_id:str,uid:UserID):
+    return commerce.track_order(uid,order_id)
+
+@app.delete("/api/orders/{order_id}")
+def cancel(order_id:str,uid:UserID):
+    return commerce.cancel_order(uid,order_id)
+
+STATIC=Path(__file__).parent/"static"
+
+@app.get("/",response_class=HTMLResponse)
+def index():
+    page=STATIC/"index.html"
+    return FileResponse(page) if page.exists() else HTMLResponse("<h1>Twiggy Genie</h1><p>Backend is online. Web client is under construction.</p>")
+
+if STATIC.is_dir():
+    app.mount("/static",StaticFiles(directory=STATIC),name="static")
+
+# Keep this mount last so the host app owns /api and /.
+app.mount("/",mcp.streamable_http_app())
