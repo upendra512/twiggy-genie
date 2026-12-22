@@ -17,6 +17,9 @@ flowchart LR
   Commerce --> Catalogue[Structured seed catalogue]
   Commerce --> Simulator[Order lifecycle simulator]
   Web -. SSE tracking .-> Commerce
+  Guest[Invited guest browser] --> Scoped[Group invite validation]
+  Scoped --> Commerce
+  Chat -. City centroid forecast .-> Weather[Open-Meteo optional]
 ```
 
 The web agent communicates with the same remote MCP endpoint as an external assistant. There is one commerce authorization boundary, not two divergent implementations.
@@ -43,6 +46,7 @@ A confirmation is an opaque 256-bit random secret whose digest is stored in the 
 ```mermaid
 erDiagram
   USER ||--o{ AUTH_TOKEN : owns
+  USER ||--o{ GROUP_INVITE : creates
   USER ||--o{ CART_ITEM : owns
   USER ||--o{ CONFIRMATION : requests
   USER ||--o{ ORDER : owns
@@ -55,6 +59,7 @@ erDiagram
 | --- | --- |
 | User | UUID; unique optional email; salted scrypt password hash; city, address, optional coordinates, diet/allergens, budget in paise, cart revision and optional stricter cart cap |
 | AuthToken | SHA-256 digest, owner foreign key, expiration; generated per login/test profile |
+| GroupInvite | SHA-256 digest of 256-bit random capability, owner FK, two-hour expiry; revoked on rotation, profile mutation, owner checkout or explicit revoke |
 | CartItem | Composite owner+dish ID key, quantity; price sourced from immutable catalogue |
 | Confirmation | Token digest, owner, revision, quote hash, total in paise, expiry, used and high-value approval |
 | Order | UUID, owner, status, total and ETA snapshot, creation and cancellation times |
@@ -71,6 +76,12 @@ Profile editing is an explicit authenticated REST action, not an MCP tool availa
 * **Prompt injection:** untrusted restaurant descriptions are deliberately omitted at ingestion. The model sees bounded structured fields only, never confirmation tokens, raw descriptions or stored delivery addresses. Unknown IDs are rejected and actual tool outputs are authoritative.
 * **Agent:** model can propose reads/cart changes but its tool list does not include checkout/preview. The deterministic orchestration manages confirmation. Tool result and message events are streamed via SSE.
 * **Concurrency:** row-level locking + transaction boundaries prevent two concurrent placements with the same confirmation. Cancel/track check owner and advance permitted states only.
+
+## Shared group carts and contextual suggestions
+
+The owner issues one active invite; token possession authorizes only safe guest search, cart view and add. The token is placed in the browser URL fragment and sent in the dedicated `X-Group-Invite` header. It is never an account bearer credential. An invite does not return private profile data or order IDs. Host-side creation/revocation, guest cart mutation, profile update and owner checkout acquire the same owning-user row lock. Guest edits call the shared internal cart mutation operation, so authoritative diet, allergies, availability, quantity, accumulated budget and revision validation cannot be bypassed; placed orders revoke invites and any cart edit invalidates prior previews. Only the host can preview/confirm/place; guests cannot remove existing items. The owner should share links only with trusted friends, and the guest cart is intentionally shared. Host cart refresh is manual to keep free-tier database requests bounded.
+
+Contextual recommendations call the authenticated MCP view_cart and search_restaurants tools and rank returned safe candidates by cuisine/name, Indian Standard Time meal period and optional weather. Only the coarse catalogue city centroid is used for Open-Meteo. Successful weather responses are cached in-process for 15 minutes and transient failures for 3 minutes. A failed weather request discloses the fallback to time-only suggestions. Recommendations create pending choices, not cart mutations; selection creates a fresh preview and explicit checkout approval remains separate. Offline Hindi/Hinglish parsing maps common terms to hard filters; browser speech is opt-in, and unsupported speech APIs fall back to text.
 
 ## ETA and order simulator
 
@@ -89,4 +100,4 @@ The authoritative dataset is_open flag decides whether a restaurant accepts orde
 
 ## Reproducible quality
 
-CI tests policies, real seed filtering, per-user ownership, quote validity/expiry, double approval, race conditions, PostgreSQL integration, MCP discovery and tool calls, real-agent HTTP and provider orchestration (mocked, no LLM cost). A separate Chromium workflow exercises the responsive UI and produces screenshots. The official intent runner checks the given expected outcomes and reports incomplete tasks and constraints separately.
+CI tests policies, real seed filtering, per-user ownership, quote validity/expiry, double approval, race conditions, PostgreSQL integration, MCP discovery and tool calls, real-agent HTTP and provider orchestration (mocked, no LLM cost). A separate Chromium workflow exercises the responsive UI and produces screenshots. The official intent runner checks the given expected outcomes and reports incomplete tasks and constraints separately. Separate tests exercise five unavailable exact requests, showing that safe alternatives require a separate selection before checkout or that infeasible desserts are refused. This supplemental recovery score does not overwrite the strict fixture score.
