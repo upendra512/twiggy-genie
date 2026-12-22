@@ -24,6 +24,7 @@ class ChatState:
     high_value:bool=False
     last_order:str|None=None
     last_filters:dict=field(default_factory=dict)
+    suggestions:list[dict]=field(default_factory=list)
     guard_allergens:set[str]=field(default_factory=set)
     guard_diet:str|None=None
     guard_budget:float|None=None
@@ -93,10 +94,17 @@ class Turn:
         return result
 
     async def preview(self):
+        self.state.suggestions.clear()
         preview=await self.call("preview_order")
         self.state.pending=preview["confirmation_id"]
         self.state.high_value=preview["requires_high_value_confirmation"]
         return summary(preview)+" "+("This exceeds ₹2,000. Two explicit confirmations are required. Do you want to proceed?" if self.state.high_value else "Shall I place this order? Reply yes to confirm.")
+
+    async def accept_suggestion(self,index:int):
+        selected=self.state.suggestions[index]
+        self.state.suggestions.clear()
+        await self.call("add_to_cart",selected)
+        return await self.preview()
 
     async def confirm(self):
         pending=self.state.pending
@@ -286,12 +294,20 @@ async def offline(turn:Turn,text:str,profile:dict):
                         f"above your ₹{budget:,.0f} saved budget. "
                         +("It also exceeds ₹2,000 and requires additional checkout confirmation. " if high else "")
                         +"No items have been added. Would you like to change the dish, quantity, or saved budget?")
-            return (f"I couldn't find your exact request. A safe alternative is {example['name']} at ₹{example['price']} "
-                    f"({example['eta_minutes']} min). I have not added it. Would you like this instead?")
+            proposed={"dish_id":example["id"],"quantity":qty,"budget":budget}
+            for k in ("diet","exclude_allergens"):
+                if k in filters:
+                    proposed[k]=filters[k]
+            state.suggestions=[proposed]
+            return (f"I couldn't find your exact request. A safe alternative is {qty} × {example['name']} "
+                    f"for ₹{total} ({example['eta_minutes']} min). I have not added it. Would you like this instead?")
         return "I couldn't find a dish that meets all of your requirements. I will not relax allergies, diet, or budget. Would you like an alternative cuisine or a different delivery time?"
     best=sorted(choices,key=lambda d:(d["price"]*qty+cart["total"]>budget,-d["rating"],d["eta_minutes"],d["price"]))[0]
     if re.search(r"\b(show|find|recommend|suggest|browse|options)\b",q) and not re.search(r"\border\b|\badd\b|\bbuy\b",q):
-        return "Here are safe options: "+"; ".join(f"{d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for d in choices[:3])+". Which would you like?"
+        selected=choices[:3]
+        state.suggestions=[{"dish_id":d["id"],"quantity":qty,"budget":budget,
+                            **{k:filters[k] for k in ("diet","exclude_allergens") if k in filters}} for d in selected]
+        return "Here are safe options: "+"; ".join(f"{i+1}. {d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for i,d in enumerate(selected))+". Which would you like?"
     quoted_total=best["price"]*qty+cart["total"]
     if qty>1 and not explicit_budget and quoted_total>budget:
         high=quoted_total>2000
@@ -361,11 +377,22 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
             try:
                 if AFFIRM.fullmatch(text.strip()) and state.pending:
                     reply=await turn.confirm()
+                elif AFFIRM.fullmatch(text.strip()) and len(state.suggestions)==1:
+                    reply=await turn.accept_suggestion(0)
+                elif state.suggestions and normalize(text) in {"first","second","third","the first one","the second one","the third one","1","2","3"}:
+                    key=normalize(text)
+                    index=0 if "first" in key or key=="1" else 1 if "second" in key or key=="2" else 2
+                    if index>=len(state.suggestions):
+                        reply="Which of the listed options would you like?"
+                    else:
+                        reply=await turn.accept_suggestion(index)
                 elif NEGATIVE.fullmatch(text.strip()):
+                    state.suggestions.clear()
                     state.pending=None
                     state.high_value=False
                     reply="No order was placed. You can edit your cart or ask for another recommendation."
                 else:
+                    state.suggestions.clear()
                     state.pending=None
                     state.high_value=False
                     parsed,new_budget=parse_filters(text,profile)
