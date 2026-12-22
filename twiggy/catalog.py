@@ -134,12 +134,16 @@ class Catalog:
         max_price=min(user.budget_paise/100,max_price) if max_price is not None else user.budget_paise/100
         result=[]
         search=normalize(query)
+        dessert_terms=("dessert","gulab jamun","rasmalai","kheer","jalebi","ice cream","kulfi","cake","brownie","halwa","mousse","pudding","sweet","rabri")
         for d in self.menus[restaurant_id]:
             if not self.eligible(d,user,exclude_allergens or [],diet):
                 continue
             if d.price>max_price or d.rating<min_rating or not min_spice_level<=d.spice_level<=max_spice_level:
                 continue
-            if search and not all(word in normalize(d.name+" "+r.name+" "+r.cuisine) for word in search.split()):
+            if search=="dessert":
+                if r.cuisine!="Desserts" and not any(term in normalize(d.name) for term in dessert_terms):
+                    continue
+            elif search and not all(word in normalize(d.name+" "+r.name+" "+r.cuisine) for word in search.split()):
                 continue
             view=self.dish_view(d,user)
             if max_eta_minutes is not None and view["eta_minutes"]>max_eta_minutes:
