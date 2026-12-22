@@ -52,6 +52,7 @@ jobs:
         run: |
           python -m compileall -q .
           node --check twiggy/static/app.js
+          node --check twiggy/static/group.js
       - name: Test policy, API, MCP transport and real Genie client
         run: python -m pytest -q
       - name: Run 40 official intents against live HTTP server
