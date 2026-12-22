@@ -3,6 +3,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      live_base_url:
+        description: 'Optional public HTTPS deployment origin to smoke-test'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -57,7 +63,13 @@ jobs:
             if curl -fsS http://127.0.0.1:8000/api/health; then break; fi
             sleep 0.25
           done
+          python -m scripts.smoke_live
           python -m scripts.run_evals --limit 40
+      - name: Verify optional public deployment
+        if: github.event_name == 'workflow_dispatch' && inputs.live_base_url != ''
+        env:
+          LIVE_BASE_URL: ${{ inputs.live_base_url }}
+        run: python -m scripts.smoke_live --base-url "$LIVE_BASE_URL"
       - uses: actions/upload-artifact@v4
         with:
           name: official-evaluation-results
