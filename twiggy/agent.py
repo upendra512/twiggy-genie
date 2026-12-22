@@ -32,8 +32,8 @@ def provider_error_code(exc:Exception):
         return "transport_error"
     return "invalid_provider_response"
 
-AFFIRM=re.compile(r"^(?:yes|y|confirm|proceed|place(?: the| my)? order|yes[,]? (?:please|confirm|place(?: the| my)? order)|haan|han|ha|ji|go ahead)(?:[.! ]*)$",re.I)
-NEGATIVE=re.compile(r"^(?:no|nope|not now|don't order|do not order|cancel checkout)(?:[.! ]*)$",re.I)
+AFFIRM=re.compile(r"^(?:yes|y|confirm|proceed|place(?: the| my)? order|yes[,]? (?:please|confirm|place(?: the| my)? order)|haan|han|ha|ji|हाँ|हां|go ahead)(?:[.! ]*)$",re.I)
+NEGATIVE=re.compile(r"^(?:no|nope|not now|don't order|do not order|cancel checkout|nahi|nahin|नहीं)(?:[.! ]*)$",re.I)
 
 @dataclass
 class ChatState:
@@ -154,7 +154,30 @@ ALLERGY_WORDS={"peanut":["peanut","peanuts","groundnut","groundnuts","moongphali
                "dairy":["dairy","milk","lactose"],"gluten":["gluten","wheat"],"egg":["egg","eggs"],
                "soy":["soy","soya"],"shellfish":["shellfish","prawn","shrimp"]}
 
+def request_language(text):
+    """Conservative lexical bridge for common Hindi/Hinglish ordering requests."""
+    replacements={
+        "मूंगफली":"peanut","मूँगफली":"peanut","बिना":"without","नहीं":"no",
+        "शाकाहारी":"vegetarian","जैन":"jain","कम तीखा":"less spicy","तीखा":"spicy",
+        "मिनट":"minutes","रुपये":"rs","रुपए":"rs","दो":"two","एक":"one",
+        "डोसा":"dosa","पनीर":"paneer","बिरयानी":"biryani","मुझे":"want",
+        "चाहिए":"want","सुझाओ":"suggest","नाश्ता":"breakfast","खाना":"food",
+        "ऑर्डर":"order","करो":"","अंदर":"under",
+    }
+    for original,translated in replacements.items():
+        text=text.replace(original,translated)
+    text=re.sub(r"\b(\d+)\s*(?:rupaye|rupees|rs)?\s*(?:ke andar|se kam|mein|me)\b",r"under \1",text,flags=re.I)
+    text=re.sub(r"\b(?:batao|suggest karo|dikhao)\b","suggest",text,flags=re.I)
+    text=re.sub(r"\b(?:teekha|tikha)\b","spicy",text,flags=re.I)
+    text=re.sub(r"\b(?:nahi|nahin|mat dalna|ke bina|bina)\b","without",text,flags=re.I)
+    text=re.sub(r"\b(?:shakahari|shakahaari)\b","vegetarian",text,flags=re.I)
+    if re.search(r"\b(?:mujhe|chahiye|karo|krdo)\b",text,re.I):
+        text=re.sub(r"\bdo\b","two",text,flags=re.I)
+        text=re.sub(r"\bek\b","one",text,flags=re.I)
+    return text
+
 def parse_filters(text,profile):
+    text=request_language(text)
     q=normalize(text)
     filters={}
     match=re.search(r"(?:under|below|within|budget(?: of)?|less than|up to|maximum|max)\s*(?:rs\s*)?(\d+(?:\.\d+)?)",q)
@@ -175,7 +198,7 @@ def parse_filters(text,profile):
         filters["diet"]="veg"
     elif "eggetarian" in q:
         filters["diet"]="eggetarian"
-    if re.search(r"allerg|no |without|avoid|bina|mat dalna",q):
+    if re.search(r"allerg|\bno\b|\bwithout\b|avoid|bina|mat dalna",q):
         names=[]
         for canonical,aliases in ALLERGY_WORDS.items():
             if any(re.search(r"\b"+re.escape(word)+r"\b",q) for word in aliases):
@@ -230,6 +253,7 @@ async def contextual(turn:Turn,text:str,profile:dict,kind:str):
     return prefix+": "+"; ".join(f"{i+1}. {d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for i,d in enumerate(selected))+". Which option would you like? Nothing has been added."
 
 async def offline(turn:Turn,text:str,profile:dict):
+    text=request_language(text)
     q=normalize(text)
     state=turn.state
     if re.search(r"\bcancel\b",q):
@@ -473,7 +497,7 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
                         state.guard_diet=min((state.guard_diet or "nonveg",parsed["diet"]),key=diet_order.get)
                     if new_budget<float(profile["budget"]):
                         state.guard_budget=min(state.guard_budget or new_budget,new_budget)
-                    kind=context_request(text)
+                    kind=context_request(request_language(text))
                     if kind and not re.search(r"\b(?:order|buy|add|place)\b",normalize(text)):
                         reply=await contextual(turn,text,profile,kind)
                     elif normalize(text) in {"checkout","preview","preview order","show cart","view cart"}:
