@@ -72,7 +72,7 @@ Preview must precede each placement. Optional preview diet, allergen and budget 
 | G2 Preference memory | Implemented: owner-scoped ordered dishes, “my usual” |
 | G3 Tracking | Implemented: authenticated live status SSE |
 | Bonus | Browser speech input/output implemented, browser-dependent; basic Hinglish synonyms plus LLM-language support. Shared group links/weather are not implemented. |
-| Production deployment | Live on Render Free + Neon Free; public HTTPS MCP smoke passed. Full public browser/eval verification tracked in CI. |
+| Production deployment | Live on Render Free + Neon Free; public HTTPS MCP smoke passed, 40 hosted intents evaluated. Public browser verification tracked in CI. |
 
 ## Evaluation
 
@@ -86,7 +86,9 @@ The evaluator sends the official text and profile through real Genie HTTP reques
 
 **Measured offline baseline:** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 90.25 ms average local latency, $0.00 LLM API cost. **30 automated tests passed**, including PostgreSQL and actual MCP HTTP. [Validation run](https://github.com/upendra512/twiggy-genie/actions/runs/51084617188). [Desktop/mobile Chromium smoke test and screenshot artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51035387021).
 
-Evaluation is run locally on GitHub Actions against an actual HTTP server. Latency is local loopback, not model or internet RTT; no LLM calls were made. This is not a claim about the competition's hidden tests or the actual LLM mode. The exact cases and per-check results are in the workflow artifact `official-evaluation-results`.
+**Measured hosted offline baseline (Render + Neon, 22 December 2026):** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 2,059.43 ms average end-to-end latency from a public GitHub Actions runner, $0.00 LLM API cost. All eight public MCP tools, owner isolation, invalid/replayed confirmation rejection, and simulated placement/cancellation passed the separate HTTPS smoke test. [Hosted validation and evaluation artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51087333086). The hosted application was the same offline-planner build; this is not a provider-backed LLM evaluation.
+
+The local evaluation is run on GitHub Actions against an actual HTTP server. Latency is local loopback, not model or internet RTT; no LLM calls were made. This is not a claim about the competition's hidden tests or the actual LLM mode. The exact cases and per-check results are in the workflow artifact `official-evaluation-results`.
 
 Failures are retained, not hidden. The seed has no open biryani inventory in some cities, no matching nut-free vegetarian desserts in Mumbai and Hyderabad, and the named restaurant Spice House 7 does not exist in Bengaluru. Genie offers alternatives without automatically ordering a substitution. The audit is reproducible via `python -m scripts.catalog_audit`.
 
