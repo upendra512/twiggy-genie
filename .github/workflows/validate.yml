@@ -66,6 +66,7 @@ jobs:
           done
           python -m scripts.smoke_live
           python -m scripts.run_evals --limit 40
+          python -m scripts.recovery_eval
       - name: Verify optional public deployment
         if: github.event_name == 'workflow_dispatch' && inputs.live_base_url != ''
         env:
