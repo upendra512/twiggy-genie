@@ -86,6 +86,7 @@ async def edit_profile(data:Profile,uid:UserID):
         state.guard_diet=None
         state.guard_budget=None
         state.last_filters.clear()
+        state.suggestions.clear()
         return result
 
 @app.get("/api/health")
