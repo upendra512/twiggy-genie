@@ -75,3 +75,46 @@ def test_auth(identities):
         resolve_token("Bearer not-a-token")
     with pytest.raises(AuthError):
         login("a@example.test","wrong")
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_high_value_confirmation_and_expiry(identities):
+    _,_,_,_=identities
+    token=create_identity(Profile(diet="veg",allergens=[],city="Bengaluru",budget=5000))
+    uid=resolve_token("Bearer "+token)
+    d=choose(uid)
+    qty=2000//d["price"]+1
+    assert qty<=50
+    cart=commerce.add_to_cart(uid,d["dish_id"],quantity=qty)
+    assert cart["total"]>2000
+    first=commerce.preview_order(uid)
+    assert first["requires_high_value_confirmation"]
+    with pytest.raises(commerce.CommerceError) as ex:
+        commerce.place_order(uid,first["confirmation_id"])
+    assert ex.value.code=="SECOND_CONFIRMATION_REQUIRED"
+    with pytest.raises(commerce.CommerceError):
+        commerce.preview_order(uid,high_value_ack=True)
+    second=commerce.preview_order(uid,high_value_ack=True,previous_confirmation_id=first["confirmation_id"])
+    assert second["ready_to_place"]
+    from twiggy.auth import digest
+    with db.session(write=True) as session:
+        row=session.get(db.Confirmation,digest(second["confirmation_id"]))
+        row.expires_at=time.time()-1
+    with pytest.raises(commerce.CommerceError):
+        commerce.place_order(uid,second["confirmation_id"])
+    assert commerce.view_cart(uid)["items"]
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_concurrent_checkout_single_use(identities):
+    from concurrent.futures import ThreadPoolExecutor
+    uid,_,_,_=identities
+    dish=choose(uid)
+    commerce.add_to_cart(uid,dish["id"])
+    preview=commerce.preview_order(uid)
+    def attempt():
+        try:
+            return commerce.place_order(uid,preview["confirmation_id"])["order_id"]
+        except commerce.CommerceError:
+            return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        actual=list(pool.map(lambda _:attempt(),range(2)))
+    assert sum(x is not None for x in actual)==1
