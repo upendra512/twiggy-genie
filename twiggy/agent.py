@@ -150,9 +150,11 @@ DISH_WORDS=("paneer","pizza","burger","dosa","idli","vada","momos","noodles","fr
             "samosa","thali","paratha","dal","chicken","fish","prawn","pasta","ice cream","gulab jamun",
             "sandwich","biryani","roll","rice","salad","soup","kebab","puri","chole","uttapam")
 ALLERGY_WORDS={"peanut":["peanut","peanuts","groundnut","groundnuts","moongphali","moongfali"],
-               "tree_nut":["tree nut","tree nuts","cashew","almond","nuts"],
+               "tree_nut":["tree nut","tree nuts","cashew","cashews","almond","almonds","walnut","pistachio"],
+               "nuts":["nuts","nut"],
                "dairy":["dairy","milk","lactose"],"gluten":["gluten","wheat"],"egg":["egg","eggs"],
-               "soy":["soy","soya"],"shellfish":["shellfish","prawn","shrimp"]}
+               "soy":["soy","soya"],"shellfish":["shellfish","prawn","shrimp"],
+               "fish":["fish"],"sesame":["sesame","til"]}
 
 def request_language(text):
     """Conservative lexical bridge for common Hindi/Hinglish ordering requests."""
@@ -168,6 +170,7 @@ def request_language(text):
         text=text.replace(original,translated)
     text=re.sub(r"\b(\d+)\s*(?:rupaye|rupees|rs)?\s*(?:ke andar|se kam|mein|me)\b",r"under \1",text,flags=re.I)
     text=re.sub(r"\b(?:batao|suggest karo|dikhao)\b","suggest",text,flags=re.I)
+    text=re.sub(r"\bkam\s+(?:teekha|tikha|spicy)\b","less spicy",text,flags=re.I)
     text=re.sub(r"\b(?:teekha|tikha)\b","spicy",text,flags=re.I)
     text=re.sub(r"\b(?:nahi|nahin|mat dalna|ke bina|bina)\b","without",text,flags=re.I)
     text=re.sub(r"\b(?:shakahari|shakahaari)\b","vegetarian",text,flags=re.I)
