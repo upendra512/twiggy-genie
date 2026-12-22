@@ -46,3 +46,16 @@ async def test_contextual_suggestions_do_not_mutate_and_keep_budget():
     assert remote.calls==["view_cart","search_restaurants"]
     assert len(state.suggestions)==2
     assert all(s["budget"]==300 and s["exclude_allergens"]==["peanut"] for s in state.suggestions)
+
+def test_hinglish_guardrail_parsing():
+    from twiggy.agent import parse_filters
+    filters,budget=parse_filters("Mujhe teekha veg khana chahiye 300 ke andar, bina moongphali",{"budget":500})
+    assert budget==300
+    assert filters["diet"]=="veg"
+    assert filters["min_spice_level"]==3
+    assert filters["exclude_allergens"]==["peanut"]
+    filters,_=parse_filters("mujhe paneer chahiye, kam teekha, peanut nahi",{"budget":500})
+    assert filters["max_spice_level"]==2
+    assert filters["exclude_allergens"]==["peanut"]
+    filters,_=parse_filters("suggest a veg meal, no nuts",{"budget":500})
+    assert filters["exclude_allergens"]==["nuts"]
