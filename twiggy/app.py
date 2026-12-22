@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,StreamingRe
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
 from twiggy import commerce
-from twiggy.agent import run_turn
+from twiggy.agent import run_turn,state_for
 from twiggy.auth import AuthError,Profile,create_identity,login,resolve_token
 from twiggy.catalog import get_catalog
 from twiggy.db import initialize
@@ -72,6 +72,21 @@ def login_user(request:Login):
 @app.get("/api/profile")
 def profile(uid:UserID):
     return commerce.profile_view(uid)
+
+@app.put("/api/profile")
+async def edit_profile(data:Profile,uid:UserID):
+    validate_city(data)
+    state=state_for(uid)
+    async with state.lock:
+        result=commerce.update_profile(uid,data)
+        state.history.clear()
+        state.pending=None
+        state.high_value=False
+        state.guard_allergens.clear()
+        state.guard_diet=None
+        state.guard_budget=None
+        state.last_filters.clear()
+        return result
 
 @app.get("/api/health")
 def health():
