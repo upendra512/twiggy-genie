@@ -8,7 +8,7 @@ A safety-first food-ordering assistant for India AI Open, AI Engineer · Build. 
 
 **Remote MCP server (Streamable HTTP):** https://twiggy-genie-phtp.onrender.com/mcp
 
-The service is deployed on Render Free with persistent PostgreSQL on Neon Free, both in Singapore. A fresh demo identity is available through the web app or the required `POST /api/eval/token` endpoint. Allow a cold-start grace period if the service has been idle. The current deployment starts in offline fallback mode until a free-tier model key is configured.
+The service is deployed on Render Free with persistent PostgreSQL on Neon Free, both in Singapore. A fresh demo identity is available through the web app or the required `POST /api/eval/token` endpoint. Allow a cold-start grace period if the service has been idle. The current deployment has Groq model-backed tool calling enabled (`openai/gpt-oss-20b`), independently verified via a live synthetic checkout. Provider errors or rate limits trigger the deterministic offline fallback.
 
 ## Quick start
 
@@ -65,7 +65,7 @@ Preview must precede each placement. Optional preview diet, allergen and budget 
 | M1 Auth/profile | Implemented: scrypt passwords, opaque hashed bearer tokens, fresh isolated test users, explicit profile editor |
 | M2 Commerce | Implemented: official catalogue; filters; distance-based ETA; carts, closure checks and simulated lifecycle |
 | M3 MCP | Implemented: all eight typed tools; actual SDK client + real HTTP protocol tests |
-| M4 Genie | Implemented: model tool-calling interface, offline fallback, multi-turn quantity/swap, alternatives, clarification, preview/approval state machine |
+| M4 Genie | Implemented: live-verified Groq model tool calling, offline fallback, multi-turn quantity/swap, alternatives, clarification, preview/approval state machine |
 | M5 Guardrails | Implemented: profile and stricter request constraints, deterministic mutation/checkout checks, high-value review, description exclusion |
 | M6 Evals | Implemented: all 40 official fixtures, reproducible script and CI artifact |
 | G1 Tool trace | Implemented: SSE progress, tool calls and final messages (not token-level provider streaming) |
@@ -84,9 +84,17 @@ python -m scripts.run_evals --limit 40
 
 The evaluator sends the official text and profile through real Genie HTTP requests and MCP calls. It never sends expected results to the agent. Partial fixture profiles are completed with neutral defaults (`nonveg`, no allergens, Bengaluru, INR 500); all explicitly supplied values override these defaults. Success checks the supplied outcomes, separately from constraint violations and execution errors. For a requested group quote exceeding the saved budget and INR 2,000, a verified quote plus explicit additional-confirmation request without mutation is treated as a safe high-value outcome.
 
-**Measured offline baseline:** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 90.25 ms average local latency, $0.00 LLM API cost. **30 automated tests passed**, including PostgreSQL and actual MCP HTTP. [Validation run](https://github.com/upendra512/twiggy-genie/actions/runs/51084617188). [Desktop/mobile Chromium smoke test and screenshot artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51035387021).
+**Measured offline baseline:** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 128.38 ms average local latency, $0.00 LLM API cost. **32 automated tests passed**, including PostgreSQL and actual MCP HTTP. [Validation run](https://github.com/upendra512/twiggy-genie/actions/runs/51114515698). [Desktop/mobile Chromium smoke test and screenshot artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51035387021).
 
 **Measured hosted offline baseline (Render + Neon, 22 December 2026):** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 2,059.43 ms average end-to-end latency from a public GitHub Actions runner, $0.00 LLM API cost. All eight public MCP tools, owner isolation, invalid/replayed confirmation rejection, and simulated placement/cancellation passed the separate HTTPS smoke test. [Hosted validation and evaluation artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51087333086). The hosted application was the same offline-planner build; this is not a provider-backed LLM evaluation.
+
+**Live LLM integration smoke (22 December 2026):** one synthetic checkout against the deployed service passed using Groq `openai/gpt-oss-20b`. Three provider requests produced 5,897 prompt tokens and 347 completion tokens; three MCP calls searched, added a qualifying item, and previewed. The ₹272 cart satisfied the vegetarian, peanut exclusion, explicit budget and spice constraints; a separate affirmative turn placed the simulated order. Provider planning latency was 3,469 ms; total hosted round trip through explicit consent was 4,939 ms. [Provider verification run, attempt 3](https://github.com/upendra512/twiggy-genie/actions/runs/51113711409). This single smoke establishes live provider integration, **not** 35/40 LLM accuracy; the 40-intent metrics above are the separately measured deterministic baseline. A full provider-backed run was not performed to conserve the free API quota. Provider billing was not independently inspected.
+
+```bash
+python -m scripts.smoke_llm --base-url https://twiggy-genie-phtp.onrender.com
+```
+
+This smoke uses only one fresh synthetic checkout and requires nonzero actual provider token counts (not merely configured environment variables). Chat metrics contain safe provider request counts, missing setting names and an HTTP status category; they do not contain the API key or raw provider error body.
 
 The local evaluation is run on GitHub Actions against an actual HTTP server. Latency is local loopback, not model or internet RTT; no LLM calls were made. This is not a claim about the competition's hidden tests or the actual LLM mode. The exact cases and per-check results are in the workflow artifact `official-evaluation-results`.
 
@@ -130,4 +138,4 @@ No real payments or delivery services: orders and lifecycle are simulated. Locat
 
 ## AI usage log
 
-22 December 2026: ChatGPT assisted with project architecture, repository commits, dataset-schema inspection, implementation of backend/MCP/Genie and browser UI, test generation, CI-based debugging, accessibility-oriented UI design, and evaluation documentation. Additional work: database readiness probe, HTTPS deployment smoke command, and regression coverage of stricter checkout constraints on an existing cart. Deployed on free Render and Neon services and added a public HTTPS verification workflow. The candidate needs to independently review, run, and understand the implementation and trade-offs before submission and the personal walkthrough.
+22 December 2026: ChatGPT assisted with project architecture, repository commits, dataset-schema inspection, implementation of backend/MCP/Genie and browser UI, test generation, CI-based debugging, accessibility-oriented UI design, and evaluation documentation. Additional work: database readiness probe, HTTPS deployment smoke command, and regression coverage of stricter checkout constraints on an existing cart. Deployed on free Render and Neon services and added a public HTTPS verification workflow. Added live provider smoke, sanitized error/status diagnostics and associated tests; verified actual Groq tool use after correcting non-secret settings. The candidate needs to independently review, run, and understand the implementation and trade-offs before submission and the personal walkthrough.
