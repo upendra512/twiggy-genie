@@ -139,8 +139,9 @@ def view_cart()->CartResult:
     return CartResult.model_validate(execute(commerce.view_cart))
 
 @mcp.tool()
-def preview_order(high_value_ack:bool=False,previous_confirmation_id:str|None=None)->PreviewResult:
-    """Preview exact cart and generate a single-use, five-minute confirmation ID. Above INR 2000 the first ID cannot place an order: after an additional explicit user confirmation, call with high_value_ack=true and the previous_confirmation_id."""
+def preview_order(high_value_ack:bool=False,previous_confirmation_id:str|None=None,
+                  budget:Price|None=None,exclude_allergens:list[str]|None=None,diet:Diet|None=None)->PreviewResult:
+    """Preview exact cart under profile and optional stricter request constraints, and generate a single-use, five-minute confirmation ID. Above INR 2000 the first ID cannot place an order: after an additional explicit user confirmation, call with high_value_ack=true and the previous_confirmation_id."""
     return PreviewResult.model_validate(execute(commerce.preview_order,**locals()))
 
 @mcp.tool()
