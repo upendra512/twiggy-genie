@@ -78,3 +78,26 @@ async def test_llm_cart_mutation_creates_preview_not_order(monkeypatch,profile):
     assert state.pending=="server-secret"
     assert "Reply yes" in output
     assert "server-secret" not in str(events)
+    assert turn.provider_requests==2
+
+
+def test_llm_configuration_diagnostics_never_expose_values(monkeypatch):
+    for name in agent.LLM_ENV:
+        monkeypatch.delenv(name,raising=False)
+    assert set(agent.missing_llm_settings())==set(agent.LLM_ENV)
+    monkeypatch.setenv("LLM_API_KEY","fake-secret-not-for-logs")
+    monkeypatch.setenv("LLM_MODEL","   ")
+    assert agent.missing_llm_settings()==["LLM_MODEL","LLM_BASE_URL"]
+    monkeypatch.setenv("LLM_MODEL","model")
+    monkeypatch.setenv("LLM_BASE_URL","https://example.test")
+    assert agent.missing_llm_settings()==[]
+
+
+def test_provider_failure_diagnostics_only_report_status():
+    import httpx
+    request=httpx.Request("POST","https://example.test",headers={"Authorization":"Bearer secret"})
+    response=httpx.Response(429,text="private provider error detail",request=request)
+    error=httpx.HTTPStatusError("private detail",request=request,response=response)
+    assert agent.provider_error_code(error)=="http_429"
+    assert agent.provider_error_code(httpx.ConnectTimeout("private detail"))=="transport_error"
+    assert agent.provider_error_code(ValueError("private detail"))=="invalid_provider_response"
