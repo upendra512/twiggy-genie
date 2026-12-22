@@ -145,7 +145,7 @@ async def chat(data:ChatMessage,uid:UserID,authorization:Annotated[str,Header()]
             try:
                 await run_turn(uid,authorization,data.message,user_profile,queue.put_nowait)
             except Exception:
-                queue.put_nowait({"type":"message","text":"The assistant could not connect to Twiggy. No new order was automatically placed."})
+                queue.put_nowait({"type":"message","text":"The assistant could not complete this request. Check your cart or order status before retrying."})
             finally:
                 queue.put_nowait(None)
         task=asyncio.create_task(worker())
