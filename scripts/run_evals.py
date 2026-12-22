@@ -92,7 +92,7 @@ def evaluate(client,intent):
     metrics=[e for e in all_events if e.get("type")=="metrics"]
     success=bool(checks) and all(checks.values()) and not violations
     return {"id":intent["id"],"success":success,"checks":checks,"violations":sorted(set(violations)),
-            "cart_total":cart["total"],"selected_items":len(items),"tool_calls":sum(m["tool_calls"] for m in metrics),
+            "cart_total":cart["total"],"selected_items":len(items),"response_preview":text_of(first)[:350],"tool_calls":sum(m["tool_calls"] for m in metrics),
             "latency_ms":round((time.perf_counter()-started)*1000),
             "modes":sorted({m["mode"] for m in metrics}),
             "prompt_tokens":sum(m.get("prompt_tokens",0) for m in metrics),
@@ -116,6 +116,10 @@ def main():
                 result={"id":intent["id"],"success":False,"checks":{},"violations":[],"error":type(exc).__name__+": "+str(exc)[:350],
                         "tool_calls":0,"latency_ms":0,"modes":[],"prompt_tokens":0,"completion_tokens":0}
             rows.append(result)
+            if not result["success"]:
+                print("  failure_diagnostic",json.dumps({"intent":intent["text"],"profile":intent["profile"],
+                      "response":result.get("response_preview",""),"cart_total":result.get("cart_total"),
+                      "selected_items":result.get("selected_items")},ensure_ascii=False),flush=True)
             print(f"intent {result['id']:02}: {'PASS' if result['success'] else 'FAIL'} "
                   f"checks={result['checks']} violations={result['violations']} error={result.get('error','')}",flush=True)
     prompt=sum(r["prompt_tokens"] for r in rows)
