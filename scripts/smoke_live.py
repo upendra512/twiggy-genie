@@ -6,6 +6,7 @@ Run: python -m scripts.smoke_live --base-url https://YOUR-HOST
 import argparse
 import asyncio
 import json
+import time
 from urllib.parse import urlsplit
 
 import httpx
@@ -49,17 +50,18 @@ async def rejected(remote, name, arguments):
 async def verify(base_url):
     async with httpx.AsyncClient(timeout=120, follow_redirects=False) as http:
         # Free hosts may need time to wake. Do not hide an unready deployment.
-        for attempt in range(4):
+        deadline = time.monotonic() + 150
+        while time.monotonic() < deadline:
             try:
-                health = await http.get(base_url + "/api/health")
-                if health.status_code == 200:
+                health = await http.get(base_url + "/api/health", timeout=30)
+                # A sleeping free host can initially return an HTML wake-up page.
+                if health.status_code == 200 and health.json().get("database") == "ready":
                     break
-            except httpx.RequestError:
-                if attempt == 3:
-                    raise
-            await asyncio.sleep(3)
+            except (httpx.RequestError, ValueError, AttributeError):
+                pass
+            await asyncio.sleep(5)
         else:
-            raise RuntimeError("Deployment readiness probe failed")
+            raise RuntimeError("Deployment readiness probe failed after cold-start grace period")
         require(health.json().get("database") == "ready", "Database is not ready")
         require(health.json().get("restaurants") == 120
                 and health.json().get("dishes") == 3000, "Official catalogue missing")
