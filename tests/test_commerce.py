@@ -136,3 +136,44 @@ def test_profile_update_and_preference_memory(identities):
     assert not commerce.view_cart(a)["items"]
     with pytest.raises(commerce.CommerceError):
         commerce.place_order(a,stale["confirmation_id"])
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_preview_rechecks_new_constraints_on_existing_cart(identities):
+    token=create_identity(Profile(diet="nonveg",allergens=[],city="Bengaluru",budget=500))
+    uid=resolve_token("Bearer "+token)
+    cat=get_catalog()
+    dish=next(d for d in cat.dishes.values()
+              if cat.restaurants[d.restaurant_id].city=="Bengaluru"
+              and cat.restaurants[d.restaurant_id].is_open
+              and d.veg_type=="nonveg" and d.allergens and 1<d.price<=500)
+    cart=commerce.add_to_cart(uid,dish.id)
+    for constraints,code in [
+        ({"diet":"veg"},"DIET_VIOLATION"),
+        ({"exclude_allergens":[dish.allergens[0]]},"ALLERGEN_VIOLATION"),
+        ({"budget":dish.price-1},"BUDGET_EXCEEDED"),
+    ]:
+        with pytest.raises(commerce.CommerceError) as ex:
+            commerce.preview_order(uid,**constraints)
+        assert ex.value.code==code
+        assert commerce.view_cart(uid)==cart
+    with db.session() as session:
+        from sqlalchemy import select
+        assert session.scalars(select(db.Confirmation).where(db.Confirmation.user_id==uid)).all()==[]
+
+
+@pytest.mark.asyncio
+async def test_genie_preview_carries_conversation_constraints():
+    from twiggy.agent import ChatState,Turn
+    from twiggy.mcp_client import MCPCallError
+
+    class RejectingRemote:
+        async def call(self,name,args):
+            assert name=="preview_order"
+            assert args=={"diet":"jain","exclude_allergens":["peanut"],"budget":250}
+            raise MCPCallError("Unsafe existing cart")
+
+    state=ChatState(guard_diet="jain",guard_allergens={"peanut"},guard_budget=250)
+    turn=Turn(state,RejectingRemote(),lambda event: None)
+    with pytest.raises(MCPCallError):
+        await turn.preview()
+    assert state.pending is None
