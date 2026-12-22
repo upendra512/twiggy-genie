@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && python scripts/fetch_dataset.py
+    startCommand: uvicorn twiggy.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DATABASE_URL
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
