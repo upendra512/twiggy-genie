@@ -5,6 +5,7 @@ The model may browse, edit and track. Only the state machine may preview or plac
 from __future__ import annotations
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -13,6 +14,21 @@ from typing import Any,Callable
 import httpx
 from twiggy.mcp_client import MCPCallError,connect
 from twiggy.policy import normalize
+
+LOGGER=logging.getLogger(__name__)
+LLM_ENV=("LLM_API_KEY","LLM_MODEL","LLM_BASE_URL")
+
+def missing_llm_settings():
+    """Report only missing environment variable names; never credential values."""
+    return [name for name in LLM_ENV if not os.getenv(name,"").strip()]
+
+def provider_error_code(exc:Exception):
+    # A provider's body or exception string can contain sensitive input.
+    if isinstance(exc,httpx.HTTPStatusError):
+        return f"http_{exc.response.status_code}"
+    if isinstance(exc,httpx.HTTPError):
+        return "transport_error"
+    return "invalid_provider_response"
 
 AFFIRM=re.compile(r"^(?:yes|y|confirm|proceed|place(?: the| my)? order|yes[,]? (?:please|confirm|place(?: the| my)? order)|haan|han|ha|ji|go ahead)(?:[.! ]*)$",re.I)
 NEGATIVE=re.compile(r"^(?:no|nope|not now|don't order|do not order|cancel checkout)(?:[.! ]*)$",re.I)
@@ -64,6 +80,8 @@ class Turn:
         self.mutated=False
         self.tokens={"prompt_tokens":0,"completion_tokens":0}
         self.mode="offline"
+        self.provider_requests=0
+        self.provider_error=None
     
     async def call(self,name,args=None):
         args=dict(args or {})
@@ -348,11 +366,12 @@ async def llm(turn:Turn,text:str,profile:dict):
            for t in definitions if t.name in MODEL_TOOLS and (t.name!="cancel_order" or "cancel" in text.casefold())]
     allowed={t["function"]["name"] for t in tools}
     messages=[{"role":"system","content":SYSTEM+" Profile: "+json.dumps({k:profile[k] for k in ("city","diet","allergens","budget","recent_dishes")})}]+turn.state.history[-12:]+[{"role":"user","content":text}]
-    endpoint=os.environ["LLM_BASE_URL"].rstrip("/")+"/chat/completions"
+    endpoint=os.environ["LLM_BASE_URL"].strip().rstrip("/")+"/chat/completions"
     async with httpx.AsyncClient(timeout=35) as client:
         for _ in range(6):
-            response=await client.post(endpoint,headers={"Authorization":"Bearer "+os.environ["LLM_API_KEY"]},
-                json={"model":os.environ["LLM_MODEL"],"messages":messages,"tools":tools,"tool_choice":"auto",
+            turn.provider_requests+=1
+            response=await client.post(endpoint,headers={"Authorization":"Bearer "+os.environ["LLM_API_KEY"].strip()},
+                json={"model":os.environ["LLM_MODEL"].strip(),"messages":messages,"tools":tools,"tool_choice":"auto",
                       "temperature":0.1,"max_completion_tokens":1024})
             response.raise_for_status()
             body=response.json()
@@ -420,11 +439,14 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
                         state.guard_diet=min((state.guard_diet or "nonveg",parsed["diet"]),key=diet_order.get)
                     if new_budget<float(profile["budget"]):
                         state.guard_budget=min(state.guard_budget or new_budget,new_budget)
-                    if all(os.getenv(k) for k in ("LLM_API_KEY","LLM_MODEL","LLM_BASE_URL")):
+                    if not missing_llm_settings():
                         try:
                             reply=await llm(turn,text,profile)
-                        except (httpx.HTTPError,KeyError,ValueError,TypeError,IndexError,AttributeError):
+                        except (httpx.HTTPError,KeyError,ValueError,TypeError,IndexError,AttributeError) as exc:
+                            turn.provider_error=provider_error_code(exc)
+                            LOGGER.warning("LLM planning interrupted: %s",turn.provider_error)
                             if turn.mutated:
+                                turn.mode="llm_partial_after_error"
                                 reply=await turn.preview()
                             else:
                                 turn.mode="offline_after_llm_error"
@@ -439,4 +461,5 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
             state.history=state.history[-16:]
             emit({"type":"message","text":reply})
             emit({"type":"metrics","tool_calls":turn.calls,"latency_ms":round((time.perf_counter()-start)*1000),
-                  "mode":turn.mode,**turn.tokens})
+                  "mode":turn.mode,"provider_requests":turn.provider_requests,
+                  "provider_error":turn.provider_error,"missing_model_settings":missing_llm_settings(),**turn.tokens})
