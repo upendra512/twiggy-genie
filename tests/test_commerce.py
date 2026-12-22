@@ -118,3 +118,21 @@ def test_concurrent_checkout_single_use(identities):
     with ThreadPoolExecutor(max_workers=2) as pool:
         actual=list(pool.map(lambda _:attempt(),range(2)))
     assert sum(x is not None for x in actual)==1
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_profile_update_and_preference_memory(identities):
+    a,b,_,_=identities
+    d=choose(a)
+    commerce.add_to_cart(a,d["id"])
+    first=commerce.preview_order(a)
+    order=commerce.place_order(a,first["confirmation_id"])
+    assert commerce.profile_view(a)["recent_dishes"][0]["dish_id"]==d["id"]
+    assert commerce.profile_view(b)["recent_dishes"]==[]
+    commerce.add_to_cart(a,d["id"])
+    stale=commerce.preview_order(a)
+    new=Profile(diet="jain",allergens=["peanut"],city="Delhi",budget=350)
+    result=commerce.update_profile(a,new)
+    assert result["diet"]=="jain" and result["city"]=="Delhi"
+    assert not commerce.view_cart(a)["items"]
+    with pytest.raises(commerce.CommerceError):
+        commerce.place_order(a,stale["confirmation_id"])
