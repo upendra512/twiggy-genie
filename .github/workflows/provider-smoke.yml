@@ -1,0 +1,26 @@
+name: Live provider smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/provider-smoke.yml'
+      - 'scripts/smoke_llm.py'
+permissions:
+  contents: read
+concurrency:
+  group: provider-smoke
+  cancel-in-progress: true
+jobs:
+  groq-checkout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python scripts/fetch_dataset.py
+      - name: Validate real provider-backed tool calling (one synthetic checkout)
+        run: python -m scripts.smoke_llm --base-url https://twiggy-genie-phtp.onrender.com
