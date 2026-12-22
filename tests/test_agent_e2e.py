@@ -47,6 +47,28 @@ def test_genie_checkout_via_real_mcp(tmp_path):
             second=events(client,token,"yes")
             assert any(e["type"]=="order" and e["order"]["status"]=="PLACED" for e in second),second
             assert not client.get("/api/cart",headers={"Authorization":"Bearer "+token}).json()["items"]
+            # Accepting an offered alternative does not count as checkout consent.
+            alt_token=client.post("/api/eval/token",json={"diet":"veg","allergens":["peanut"],
+                       "city":"Bengaluru","budget":500}).json()["token"]
+            suggestion=events(client,alt_token,"Order from a restaurant that does not exist, whatever they recommend")
+            assert any(e["type"]=="message" and "alternative" in e["text"] for e in suggestion),suggestion
+            assert not any(e.get("name")=="place_order" for e in suggestion)
+            accepted=events(client,alt_token,"yes")
+            assert any(e.get("name")=="preview_order" and e["type"]=="tool_result" for e in accepted),accepted
+            assert not any(e.get("name")=="place_order" for e in accepted)
+            confirmed=events(client,alt_token,"yes")
+            assert any(e["type"]=="order" and e["order"]["status"]=="PLACED" for e in confirmed),confirmed
+            # Cart quantity changes are applied to the exact previous item.
+            edit_token=client.post("/api/eval/token",json={"diet":"veg","allergens":["peanut"],
+                        "city":"Bengaluru","budget":2000}).json()["token"]
+            initial=events(client,edit_token,"Order something spicy, vegetarian, no peanuts")
+            assert any(e.get("name")=="preview_order" and e["type"]=="tool_result" for e in initial),initial
+            edited=events(client,edit_token,"make it two")
+            assert any(e.get("name")=="preview_order" and e["type"]=="tool_result" for e in edited),edited
+            cart=client.get("/api/cart",headers={"Authorization":"Bearer "+edit_token}).json()
+            assert len(cart["items"])==1 and cart["items"][0]["quantity"]==2,cart
+            assert not any(e.get("name")=="place_order" for e in edited)
+
     finally:
         proc.terminate()
         try: proc.wait(timeout=8)
