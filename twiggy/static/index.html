@@ -39,20 +39,20 @@
       <p class="safe-note">✓ Diet and allergen checks · ✓ Secure confirmation</p>
     </section>
     <section class="panel tracking hidden" id="tracking"><span class="eyebrow">LIVE TRACKING</span><h2 id="orderStatus">Order placed</h2><div id="orderStages" class="stages"></div><p id="orderId" class="small"></p></section>
-    <section class="panel profile"><span class="eyebrow">YOUR PROFILE</span><h2>Preferences</h2><div id="profileInfo" class="small">Sign in to set your preferences.</div></section>
+    <section class="panel profile"><span class="eyebrow">YOUR PROFILE</span><div class="section-top"><h2>Preferences</h2><button id="editProfile" class="quiet">Edit</button></div><div id="profileInfo" class="small">Sign in to set your preferences.</div></section>
   </aside>
 </main>
 <div id="authOverlay" class="overlay">
   <div class="auth-card">
     <span class="mark">✳</span>
-    <h2>Make it your own.</h2><p>Genie uses your profile to keep your food choices safe.</p>
-    <div class="tabs"><button id="demoTab" class="active">Try demo</button><button id="signupTab">Sign up</button><button id="loginTab">Log in</button></div>
+    <h2 id="authTitle">Make it your own.</h2><p id="authSubtitle">Genie uses your profile to keep your food choices safe.</p>
+    <div class="tabs" id="authTabs"><button id="demoTab" class="active">Try demo</button><button id="signupTab">Sign up</button><button id="loginTab">Log in</button></div>
     <form id="authForm">
       <div id="credentials" class="hidden"><label>Email<input type="email" id="email" autocomplete="email"></label><label>Password<input type="password" id="password" autocomplete="current-password" minlength="8"></label></div>
       <div id="profileFields"><label>City<select id="city"><option>Bengaluru</option><option>Chennai</option><option>Delhi</option><option>Hyderabad</option><option>Mumbai</option><option>Pune</option></select></label>
       <div class="form-grid"><label>Diet<select id="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label><label>Budget (₹)<input type="number" id="budget" min="1" max="100000" value="500"></label></div>
       <label>Allergens (comma separated)<input id="allergens" placeholder="Peanuts, dairy, shellfish"></label><label>Delivery address (optional)<input id="address" maxlength="500" placeholder="Area or neighbourhood"></label></div>
-      <div id="authError" class="error" role="alert"></div><button type="submit" id="authSubmit" class="primary full">Start ordering</button>
+      <div id="authError" class="error" role="alert"></div><button type="submit" id="authSubmit" class="primary full">Start ordering</button><button type="button" id="cancelEdit" class="quiet full hidden">Cancel</button>
     </form>
   </div>
 </div>
