@@ -137,6 +137,9 @@ def edit_cart(data:CartEdit,uid:UserID):
 class Preview(BaseModel):
     high_value_ack:bool=False
     previous_confirmation_id:str|None=None
+    budget:float|None=Field(default=None,gt=0,le=100000,allow_inf_nan=False)
+    exclude_allergens:list[str]|None=None
+    diet:Literal["veg","jain","eggetarian","nonveg"]|None=None
 
 @app.post("/api/orders/preview")
 def preview(data:Preview,uid:UserID):
