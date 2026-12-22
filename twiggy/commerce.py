@@ -7,10 +7,10 @@ import secrets
 import time
 import uuid
 from decimal import Decimal
-from sqlalchemy import select,func
+from sqlalchemy import select,func,delete
 from twiggy.auth import Profile,digest
 from twiggy.catalog import get_catalog
-from twiggy.db import CartItem,Confirmation,Order,OrderItem,User,session
+from twiggy.db import CartItem,Confirmation,Order,OrderItem,User,GroupInvite,session
 from twiggy.policy import CONFIRMATION_TTL_SECONDS,HIGH_VALUE_LIMIT,normalize,violations
 
 class CommerceError(Exception):
@@ -53,6 +53,7 @@ def update_profile(uid:str,profile:Profile):
         u=require_user(db,uid,True)
         for row in _cart_rows(db,uid):
             db.delete(row)
+        _revoke_group(db,uid)
         u.city=profile.city
         u.address=profile.address
         u.diet=profile.diet
@@ -129,47 +130,110 @@ def add_to_cart(uid:str,dish_id:str,quantity:int=1,action:str="add",replace_dish
                 budget:float|None=None,exclude_allergens:list[str]|None=None,diet:str|None=None):
     with session(write=True) as db:
         u=require_user(db,uid,True)
-        rows={row.dish_id:row for row in _cart_rows(db,uid)}
-        quantities={k:row.quantity for k,row in rows.items()}
-        if replace_dish_id is not None:
-            if replace_dish_id not in quantities:
-                raise CommerceError("NOT_IN_CART","Dish to replace is not in the cart")
-            quantities.pop(replace_dish_id)
-        if action=="add":
-            quantities[dish_id]=quantities.get(dish_id,0)+quantity
-        elif action=="set":
-            if quantity==0:
-                quantities.pop(dish_id,None)
-            else:
-                quantities[dish_id]=quantity
-        elif action=="remove":
+        return _edit_cart(db,u,dish_id,quantity,action,replace_dish_id,budget,exclude_allergens,diet)
+
+def _edit_cart(db,u,dish_id,quantity=1,action="add",replace_dish_id=None,budget=None,exclude_allergens=None,diet=None):
+    uid=u.id
+    rows={row.dish_id:row for row in _cart_rows(db,uid)}
+    quantities={k:row.quantity for k,row in rows.items()}
+    if replace_dish_id is not None:
+        if replace_dish_id not in quantities:
+            raise CommerceError("NOT_IN_CART","Dish to replace is not in the cart")
+        quantities.pop(replace_dish_id)
+    if action=="add":
+        quantities[dish_id]=quantities.get(dish_id,0)+quantity
+    elif action=="set":
+        if quantity==0:
             quantities.pop(dish_id,None)
         else:
-            raise CommerceError("INVALID_ACTION","Use add, set, or remove")
-        requested=int(Decimal(str(budget))*100) if budget is not None else None
-        active_budget=_effective_budget(u)
-        if requested is not None:
-            active_budget=min(active_budget,requested)
-        _validate(u,quantities,active_budget,exclude_allergens or [],diet)
-        for k,row in rows.items():
-            if k not in quantities:
-                db.delete(row)
-            else:
-                row.quantity=quantities[k]
-        for k,qty in quantities.items():
-            if k not in rows:
-                db.add(CartItem(user_id=uid,dish_id=k,quantity=qty))
-        if quantities and requested is not None:
-            u.cart_budget_paise=active_budget
-        elif not quantities:
-            u.cart_budget_paise=None
-        u.cart_revision+=1
-        db.flush()
-        return _snapshot(db,u)
+            quantities[dish_id]=quantity
+    elif action=="remove":
+        quantities.pop(dish_id,None)
+    else:
+        raise CommerceError("INVALID_ACTION","Use add, set, or remove")
+    requested=int(Decimal(str(budget))*100) if budget is not None else None
+    active_budget=_effective_budget(u)
+    if requested is not None:
+        active_budget=min(active_budget,requested)
+    _validate(u,quantities,active_budget,exclude_allergens or [],diet)
+    for k,row in rows.items():
+        if k not in quantities:
+            db.delete(row)
+        else:
+            row.quantity=quantities[k]
+    for k,qty in quantities.items():
+        if k not in rows:
+            db.add(CartItem(user_id=uid,dish_id=k,quantity=qty))
+    if quantities and requested is not None:
+        u.cart_budget_paise=active_budget
+    elif not quantities:
+        u.cart_budget_paise=None
+    u.cart_revision+=1
+    db.flush()
+    return _snapshot(db,u)
 
 def view_cart(uid:str):
     with session() as db:
         return _snapshot(db,require_user(db,uid))
+
+# Shared-link capability: only the owner can issue/revoke or check out. The
+# token acts as a narrowly scoped guest credential, not an account bearer.
+GROUP_TTL_SECONDS=7200
+
+def _revoke_group(db,uid):
+    db.execute(delete(GroupInvite).where(GroupInvite.owner_id==uid))
+
+def create_group(uid):
+    with session(write=True) as db:
+        require_user(db,uid,True)
+        _revoke_group(db,uid)
+        token=secrets.token_urlsafe(32)
+        expires=time.time()+GROUP_TTL_SECONDS
+        db.add(GroupInvite(digest=digest(token),owner_id=uid,expires_at=expires))
+        return {"invite":token,"expires_at":expires}
+
+def revoke_group(uid):
+    with session(write=True) as db:
+        require_user(db,uid,True)
+        _revoke_group(db,uid)
+    return {"revoked":True}
+
+def _group_owner(db,token,lock=False):
+    if not token or len(token)!=43:
+        raise CommerceError("INVALID_INVITE","Group link is invalid or expired")
+    key=digest(token)
+    invite=db.get(GroupInvite,key)
+    if invite is None or invite.expires_at<=time.time():
+        raise CommerceError("INVALID_INVITE","Group link is invalid or expired")
+    u=require_user(db,invite.owner_id,lock)
+    if lock:
+        # All owner mutations acquire this same row lock, including revoke,
+        # profile changes and place_order. Re-read after locking.
+        db.expire(invite)
+        fresh=db.scalar(select(GroupInvite).where(GroupInvite.digest==key).execution_options(populate_existing=True))
+        if fresh is None or fresh.expires_at<=time.time():
+            raise CommerceError("INVALID_INVITE","Group link is invalid or expired")
+    return u
+
+def group_cart(token):
+    with session() as db:
+        return _snapshot(db,_group_owner(db,token))
+
+def group_search(token,query=""):
+    with session() as db:
+        u=_group_owner(db,token)
+        cart=_snapshot(db,u)
+        remaining=cart["budget"]-cart["total"]
+        if remaining<=0:
+            return {"restaurants":[]}
+        return {"restaurants":get_catalog().search(u,query=query,max_price=remaining,limit=15)}
+
+def group_add(token,dish_id,quantity=1):
+    if not 1<=quantity<=10:
+        raise CommerceError("INVALID_QUANTITY","Guest additions must contain 1 to 10 items")
+    with session(write=True) as db:
+        u=_group_owner(db,token,True)
+        return _edit_cart(db,u,dish_id,quantity)
 
 def _quote_hash(cart:dict) -> str:
     payload={"revision":cart["revision"],"total_paise":cart["total_paise"],
@@ -235,6 +299,7 @@ def place_order(uid:str,confirmation_id:str):
         for row in _cart_rows(db,uid):
             db.delete(row)
         conf.used=True
+        _revoke_group(db,uid)
         u.cart_revision+=1
         u.cart_budget_paise=None
         return {"order_id":order.id,"status":order.status,"total":cart["total"],
