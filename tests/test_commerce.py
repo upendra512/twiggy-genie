@@ -177,3 +177,74 @@ async def test_genie_preview_carries_conversation_constraints():
     with pytest.raises(MCPCallError):
         await turn.preview()
     assert state.pending is None
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_group_invite_scoped_and_revoked(identities):
+    from fastapi.testclient import TestClient
+    from twiggy.app import app
+    a,b,token,_=identities
+    client=TestClient(app)
+    auth={"Authorization":"Bearer "+token}
+    created=client.post("/api/groups",headers=auth)
+    assert created.status_code==200
+    invite=created.json()["invite"]
+    guest={"X-Group-Invite":invite}
+    from twiggy.auth import digest
+    with db.session() as s:
+        row=s.get(db.GroupInvite,digest(invite))
+        assert row.owner_id==a and row.digest!=invite
+    assert client.get("/api/profile",headers=guest).status_code==401
+    assert client.get("/api/cart",headers={"Authorization":"Bearer "+invite}).status_code==401
+    assert client.post("/api/orders",headers=guest,json={"confirmation_id":invite}).status_code==401
+    assert client.get("/api/group/cart",headers={"X-Group-Invite":"invalid"}).status_code==400
+    data=client.get("/api/group/search",headers=guest).json()
+    assert data["restaurants"]
+    safe=choose(a)
+    added=client.post("/api/group/items",headers=guest,json={"dish_id":safe["id"]})
+    assert added.status_code==200 and added.json()["total"]==safe["price"]
+    assert not commerce.view_cart(b)["items"]
+    assert "address" not in added.json()
+    assert "user_id" not in added.json()
+    preview=commerce.preview_order(a)
+    # Mutations through a guest must invalidate an existing approval.
+    assert client.post("/api/group/items",headers=guest,json={"dish_id":safe["id"]}).status_code==200
+    with pytest.raises(commerce.CommerceError):
+        commerce.place_order(a,preview["confirmation_id"])
+    fresh=commerce.preview_order(a)
+    commerce.place_order(a,fresh["confirmation_id"])
+    assert client.get("/api/group/cart",headers=guest).status_code==400
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_group_guardrails_expiry_and_rotation(identities):
+    a,b,_,_=identities
+    invite=commerce.create_group(a)["invite"]
+    cat=get_catalog()
+    rids={r.id for r in cat.restaurants.values() if r.city=="Bengaluru" and r.is_open}
+    nonveg=next(d for d in cat.dishes.values() if d.restaurant_id in rids and d.veg_type=="nonveg")
+    peanut=next(d for d in cat.dishes.values() if d.restaurant_id in rids and d.veg_type=="veg"
+                and allergen_matches(["peanut"],d.allergens or []))
+    for d,code in [(nonveg,"DIET_VIOLATION"),(peanut,"ALLERGEN_VIOLATION")]:
+        with pytest.raises(commerce.CommerceError) as ex:
+            commerce.group_add(invite,d.id)
+        assert ex.value.code==code
+    safe=choose(a)
+    # Budget is cumulative across owner and guest edits.
+    commerce.add_to_cart(a,safe["id"],quantity=1,budget=safe["price"])
+    with pytest.raises(commerce.CommerceError) as ex:
+        commerce.group_add(invite,safe["id"])
+    assert ex.value.code=="BUDGET_EXCEEDED"
+    rotated=commerce.create_group(a)["invite"]
+    assert rotated!=invite
+    with pytest.raises(commerce.CommerceError):
+        commerce.group_cart(invite)
+    commerce.revoke_group(b)
+    assert commerce.group_cart(rotated)["items"]
+    from twiggy.auth import digest
+    with db.session(write=True) as s:
+        s.get(db.GroupInvite,digest(rotated)).expires_at=time.time()-1
+    with pytest.raises(commerce.CommerceError):
+        commerce.group_add(rotated,safe["id"])
+    current=commerce.create_group(a)["invite"]
+    commerce.update_profile(a,Profile(city="Delhi",diet="jain",allergens=["peanut"],budget=400))
+    with pytest.raises(commerce.CommerceError):
+        commerce.group_cart(current)
