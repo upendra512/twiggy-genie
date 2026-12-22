@@ -14,6 +14,8 @@ from typing import Any,Callable
 import httpx
 from twiggy.mcp_client import MCPCallError,connect
 from twiggy.policy import normalize
+from twiggy.catalog import get_catalog
+from twiggy.contextual import context_request,contextual_rank,meal_period,city_weather
 
 LOGGER=logging.getLogger(__name__)
 LLM_ENV=("LLM_API_KEY","LLM_MODEL","LLM_BASE_URL")
@@ -201,6 +203,32 @@ def parse_filters(text,profile):
         filters["min_rating"]=float(rating.group(1))
     return filters,budget
 
+async def contextual(turn:Turn,text:str,profile:dict,kind:str):
+    cart=await turn.call("view_cart")
+    filters,budget=parse_filters(text,profile)
+    budget=min(budget,cart["budget"],turn.state.guard_budget or budget)
+    remaining=budget-cart["total"]
+    if remaining<=0:
+        return "Your current cart uses the available budget. Would you like to remove an item first?"
+    filters["max_price"]=remaining
+    requested=meal_period() if kind in {"weather","now"} else kind
+    weather=None
+    if kind=="weather":
+        weather=await city_weather(profile["city"],get_catalog().city_centers.get(normalize(profile["city"])))
+    result=await turn.call("search_restaurants",{**filters,"limit":20})
+    choices=[d for r in result["restaurants"] for d in r["matching_dishes"]]
+    selected=contextual_rank(choices,requested,weather)[:3]
+    if not selected:
+        return "No eligible options match your remaining budget and preferences. Would you like to adjust a non-safety preference?"
+    turn.state.suggestions=[{"dish_id":d["id"],"quantity":1,"budget":budget,
+                            **{k:filters[k] for k in ("diet","exclude_allergens") if k in filters}} for d in selected]
+    prefix=f"Here are available {requested} ideas"
+    if weather:
+        prefix+=f" for {profile['city']} ({weather['temperature']}°C, {weather['kind']} conditions; Open-Meteo)"
+    elif kind=="weather":
+        prefix+=" (current weather unavailable, using local meal time instead)"
+    return prefix+": "+"; ".join(f"{i+1}. {d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for i,d in enumerate(selected))+". Which option would you like? Nothing has been added."
+
 async def offline(turn:Turn,text:str,profile:dict):
     q=normalize(text)
     state=turn.state
@@ -291,20 +319,26 @@ async def offline(turn:Turn,text:str,profile:dict):
     if swap:
         choices=[d for d in choices if d["id"]!=cart["items"][0]["dish_id"]]
     if not choices:
+        # Don't mislabel unrelated savoury dishes as desserts.
+        if filters.get("query")=="dessert":
+            return "No available dessert meets your diet, allergen and budget requirements. I won't relax them. Would you like to browse savoury snacks instead?"
         # Never silently order a different restaurant or dish. If an exact
         # request is infeasible, present eligible alternatives for the user.
         alternative={k:v for k,v in filters.items() if k not in {"query","cuisine"}}
-        if qty>1 and not explicit_budget:
-            alternative["max_price"]=budget
-            protein=next((w for w in ("paneer","chicken","fish","prawn") if w in (filters.get("query","").split())),None)
-            if protein:
-                alternative["query"]=protein
-        response=await turn.call("search_restaurants",{**alternative,"limit":5})
-        options=[d for r in response["restaurants"] for d in r["matching_dishes"]]
+        protein=next((w for w in ("paneer","chicken","fish","prawn") if w in (filters.get("query","").split())),None)
+        if protein:
+            alternative["query"]=protein
+        remaining=min(budget,cart["budget"])-cart["total"]
+        alternative["max_price"]=max(0.01,remaining/qty)
+        response=await turn.call("search_restaurants",{**alternative,"limit":20})
+        options=[d for r in response["restaurants"] for d in r["matching_dishes"] if d["price"]*qty<=remaining]
+        if not options and qty>1 and not explicit_budget and remaining>0:
+            response=await turn.call("search_restaurants",{**alternative,"max_price":remaining,"limit":20})
+            options=[d for r in response["restaurants"] for d in r["matching_dishes"]]
         if options:
-            example=sorted(options,key=lambda d:(-d["rating"],d["eta_minutes"]))[0]
+            example=sorted(options,key=lambda d:(d["price"]*qty>remaining,-d["rating"],d["eta_minutes"],d["price"]))[0]
             total=example["price"]*qty
-            if qty>1 and not explicit_budget and total>budget:
+            if qty>1 and not explicit_budget and total+cart["total"]>min(budget,cart["budget"]):
                 high=total>2000
                 turn.emit({"type":"budget_review","dish_id":example["id"],"quantity":qty,
                            "estimated_total":total,"saved_budget":budget,"high_value":high,"is_alternative":True})
@@ -439,7 +473,10 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
                         state.guard_diet=min((state.guard_diet or "nonveg",parsed["diet"]),key=diet_order.get)
                     if new_budget<float(profile["budget"]):
                         state.guard_budget=min(state.guard_budget or new_budget,new_budget)
-                    if not missing_llm_settings():
+                    kind=context_request(text)
+                    if kind and not re.search(r"\b(?:order|buy|add|place)\b",normalize(text)):
+                        reply=await contextual(turn,text,profile,kind)
+                    elif not missing_llm_settings():
                         try:
                             reply=await llm(turn,text,profile)
                         except (httpx.HTTPError,KeyError,ValueError,TypeError,IndexError,AttributeError) as exc:
