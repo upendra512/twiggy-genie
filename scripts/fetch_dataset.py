@@ -49,9 +49,13 @@ def inspect(destination: Path) -> None:
                         print(" fields:",{k:type(v).__name__ for k,v in rows[0].items()})
                         # Print field types and enum values, not entire records.
                         for k in rows[0]:
-                            if k in ("diet","city","spice_level","allergens","is_veg","jain_friendly","is_open","status","cuisine"):
+                            if k in ("diet","veg_type","city","spice_level","allergens","is_veg","jain_friendly","is_open","status","cuisine"):
                                 vals = sorted({str(row[k]) for row in rows if isinstance(row,dict) and k in row})
                                 print(" enum", k, vals[:30])
+                        if path.name == "intents.json" and isinstance(rows,list):
+                    print(" profile fields:", sorted({k for row in rows for k in row.get("profile",{})}))
+                    print(" expected fields:", sorted({k for row in rows for k in row.get("expect",{})}))
+                    print(" example intent:", {k:rows[0][k] for k in ("id","text","expect")})
         elif path.suffix.lower() == ".csv":
             print(" columns:",path.read_text(encoding="utf-8-sig").splitlines()[0])
 
