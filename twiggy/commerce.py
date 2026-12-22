@@ -7,8 +7,8 @@ import secrets
 import time
 import uuid
 from decimal import Decimal
-from sqlalchemy import select
-from twiggy.auth import digest
+from sqlalchemy import select,func
+from twiggy.auth import Profile,digest
 from twiggy.catalog import get_catalog
 from twiggy.db import CartItem,Confirmation,Order,OrderItem,User,session
 from twiggy.policy import CONFIRMATION_TTL_SECONDS,HIGH_VALUE_LIMIT,normalize,violations
@@ -32,7 +32,37 @@ def profile_view(uid:str):
     with session() as db:
         u=require_user(db,uid)
         return {"address":u.address,"city":u.city,"diet":u.diet,"allergens":u.allergens,
-                "budget":as_rupees(u.budget_paise)}
+                "budget":as_rupees(u.budget_paise),"latitude":u.latitude,"longitude":u.longitude,
+                "recent_dishes":_recent_dishes(db,uid)}
+
+def _recent_dishes(db,uid:str):
+    rows=db.execute(
+        select(OrderItem.dish_id,OrderItem.dish_name,func.sum(OrderItem.quantity).label("quantity"))
+        .join(Order,OrderItem.order_id==Order.id)
+        .where(Order.user_id==uid,Order.status!="CANCELLED")
+        .group_by(OrderItem.dish_id,OrderItem.dish_name)
+        .order_by(func.sum(OrderItem.quantity).desc(),OrderItem.dish_name)
+        .limit(3)
+    ).all()
+    return [{"dish_id":r.dish_id,"name":r.dish_name,"quantity":r.quantity} for r in rows]
+
+def update_profile(uid:str,profile:Profile):
+    # Only an explicitly authenticated profile action may change saved policy.
+    # Invalidating cart and approvals avoids cross-profile stale quotes.
+    with session(write=True) as db:
+        u=require_user(db,uid,True)
+        for row in _cart_rows(db,uid):
+            db.delete(row)
+        u.city=profile.city
+        u.address=profile.address
+        u.diet=profile.diet
+        u.allergens=profile.allergens
+        u.budget_paise=int(profile.budget*100)
+        u.latitude=profile.latitude
+        u.longitude=profile.longitude
+        u.cart_budget_paise=None
+        u.cart_revision+=1
+    return profile_view(uid)
 
 def search_restaurants(uid:str,**filters):
     with session() as db:
