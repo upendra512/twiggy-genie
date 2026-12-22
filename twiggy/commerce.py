@@ -186,13 +186,19 @@ def _validate_confirmation(db,u,cart,confirmation_id):
         raise CommerceError("INVALID_CONFIRMATION","Confirmation is expired, used, or does not match this cart")
     return conf
 
-def preview_order(uid:str,high_value_ack:bool=False,previous_confirmation_id:str|None=None):
+def preview_order(uid:str,high_value_ack:bool=False,previous_confirmation_id:str|None=None,
+                  budget:float|None=None,exclude_allergens:list[str]|None=None,diet:str|None=None):
     with session(write=True) as db:
         u=require_user(db,uid,True)
         cart=_snapshot(db,u)
         if not cart["items"]:
             raise CommerceError("EMPTY_CART","Add dishes to the cart first")
-        _validate(u,{i["dish_id"]:i["quantity"] for i in cart["items"]},_effective_budget(u))
+        # A new chat constraint can be stricter than the saved profile even
+        # when the cart was populated earlier. Validate at quote time too.
+        cap=_effective_budget(u)
+        if budget is not None:
+            cap=min(cap,int(Decimal(str(budget))*100))
+        _validate(u,{i["dish_id"]:i["quantity"] for i in cart["items"]},cap,exclude_allergens or [],diet)
         high=cart["total_paise"]>int(HIGH_VALUE_LIMIT*100)
         if high and high_value_ack:
             if previous_confirmation_id is None:
