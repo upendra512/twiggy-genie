@@ -143,7 +143,8 @@ class Catalog:
             if search=="dessert":
                 if r.cuisine!="Desserts" and not any(term in normalize(d.name) for term in dessert_terms):
                     continue
-            elif search and not all(word in normalize(d.name+" "+r.name+" "+r.cuisine) for word in search.split()):
+            elif search and not any(all(word in field for word in search.split())
+                                    for field in (normalize(d.name),normalize(r.name),normalize(r.cuisine))):
                 continue
             view=self.dish_view(d,user)
             if max_eta_minutes is not None and view["eta_minutes"]>max_eta_minutes:
