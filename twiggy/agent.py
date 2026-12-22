@@ -476,6 +476,8 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
                     kind=context_request(text)
                     if kind and not re.search(r"\b(?:order|buy|add|place)\b",normalize(text)):
                         reply=await contextual(turn,text,profile,kind)
+                    elif normalize(text) in {"checkout","preview","preview order","show cart","view cart"}:
+                        reply=await offline(turn,text,profile)
                     elif not missing_llm_settings():
                         try:
                             reply=await llm(turn,text,profile)
