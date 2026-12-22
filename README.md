@@ -2,6 +2,14 @@
 
 A safety-first food-ordering assistant for India AI Open, AI Engineer · Build. Genie and external assistants use the same authenticated remote MCP tools; the commerce service owns all cart, dietary, budget and checkout decisions.
 
+## Live demo
+
+**Web application:** https://twiggy-genie-phtp.onrender.com
+
+**Remote MCP server (Streamable HTTP):** https://twiggy-genie-phtp.onrender.com/mcp
+
+The service is deployed on Render Free with persistent PostgreSQL on Neon Free, both in Singapore. A fresh demo identity is available through the web app or the required `POST /api/eval/token` endpoint. Allow a cold-start grace period if the service has been idle. The current deployment starts in offline fallback mode until a free-tier model key is configured.
+
 ## Quick start
 
 Requires Python 3.12 and internet access for the official dataset bootstrap.
@@ -25,12 +33,12 @@ Copy `.env.example` to `.env` and run `uvicorn twiggy.app:app --env-file .env` t
 The remote endpoint is `/mcp` (Streamable HTTP), not stdio. Obtain a fresh test identity:
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/eval/token \
+curl -X POST https://twiggy-genie-phtp.onrender.com/api/eval/token \
   -H 'Content-Type: application/json' \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-The response is `{"token":"..."}`. In MCP Inspector or another client that supports remote Streamable HTTP and custom authorization headers, connect to `http://127.0.0.1:8000/mcp`, adding **Authorization: Bearer YOUR_TOKEN**. Start Inspector with `npx @modelcontextprotocol/inspector`. Replace localhost with the deployed base URL when available. The official Python MCP client's actual HTTP path is tested in CI.
+The response is `{"token":"..."}`. In MCP Inspector or another client that supports remote Streamable HTTP and custom authorization headers, connect to `https://twiggy-genie-phtp.onrender.com/mcp`, adding **Authorization: Bearer YOUR_TOKEN**. Start Inspector with `npx @modelcontextprotocol/inspector`. For local development, replace the deployed origin with http://127.0.0.1:8000. The official Python MCP client's actual HTTP path is tested in CI.
 
 | Tool | Purpose |
 | --- | --- |
@@ -64,7 +72,7 @@ Preview must precede each placement. Optional preview diet, allergen and budget 
 | G2 Preference memory | Implemented: owner-scoped ordered dishes, “my usual” |
 | G3 Tracking | Implemented: authenticated live status SSE |
 | Bonus | Browser speech input/output implemented, browser-dependent; basic Hinglish synonyms plus LLM-language support. Shared group links/weather are not implemented. |
-| Production deployment | Configured via render.yaml, not yet deployed or externally stress-tested. |
+| Production deployment | Live on Render Free + Neon Free; public HTTPS MCP smoke passed. Full public browser/eval verification tracked in CI. |
 
 ## Evaluation
 
@@ -84,7 +92,9 @@ Failures are retained, not hidden. The seed has no open biryani inventory in som
 
 ## Deployment
 
-A Render Blueprint is provided for a free Python web service. No billing upgrade is intended.
+The existing live web service was deployed directly from GitHub `main` with the same build/start/health settings as the provided `render.yaml`. Both resources use free plans. Deploy validated application releases manually after passing CI (automatic redeploys are off to conserve shared free build minutes). Do not create another service when updating the existing deployment. The database URI is stored only in the service environment, never in Git. A single SQLAlchemy process uses a direct TLS connection, also used to initialize the schema at startup.
+
+A Render Blueprint is provided for reproducing the free Python web service from scratch if needed. No billing upgrade is intended.
 
 1. In [Neon Console](https://console.neon.tech/), create a **Free** PostgreSQL project, then copy its pooled TLS connection string. Keep it private.
 2. In [Render Dashboard](https://dashboard.render.com/), connect the GitHub repository as a Blueprint. Keep the service on the **Free** plan, using the existing `render.yaml`.
@@ -93,12 +103,12 @@ A Render Blueprint is provided for a free Python web service. No billing upgrade
 5. Once deployment succeeds, visit the public origin in an incognito browser. A sleeping free host may take about a minute to wake. Verify the real public MCP surface with:
 
 ```bash
-python -m scripts.smoke_live --base-url https://YOUR-SERVICE.onrender.com
+python -m scripts.smoke_live --base-url https://twiggy-genie-phtp.onrender.com
 ```
 
 The smoke command checks readiness (including a real database probe), all eight typed MCP tools over HTTPS, safe catalogue results, user isolation, invalid and replayed confirmations, and a synthetic simulated order/cancellation. It does not print test tokens or confirmation IDs. You can also manually run the GitHub Actions **Validate Twiggy Genie** workflow with its optional `live_base_url` input. Never put credentials in that input or in the repo.
 
-Do not submit a live link before verifying this check and a browser chat checkout. Cold starts, free quotas and LLM provider limits are deployment constraints; paid plans are not required for this project.
+The [public deployment verification workflow](https://github.com/upendra512/twiggy-genie/actions/runs/51087333086) runs the public MCP smoke, official intents, and fresh desktop/mobile browser tests. Do not submit a live link before verifying these results and a browser chat checkout. Cold starts, free quotas and LLM provider limits are deployment constraints; paid plans are not required for this project.
 
 ## Repository guide
 
@@ -118,4 +128,4 @@ No real payments or delivery services: orders and lifecycle are simulated. Locat
 
 ## AI usage log
 
-22 December 2026: ChatGPT assisted with project architecture, repository commits, dataset-schema inspection, implementation of backend/MCP/Genie and browser UI, test generation, CI-based debugging, accessibility-oriented UI design, and evaluation documentation. Additional work: database readiness probe, HTTPS deployment smoke command, and regression coverage of stricter checkout constraints on an existing cart. The candidate needs to independently review, run, and understand the implementation and trade-offs before submission and the personal walkthrough.
+22 December 2026: ChatGPT assisted with project architecture, repository commits, dataset-schema inspection, implementation of backend/MCP/Genie and browser UI, test generation, CI-based debugging, accessibility-oriented UI design, and evaluation documentation. Additional work: database readiness probe, HTTPS deployment smoke command, and regression coverage of stricter checkout constraints on an existing cart. Deployed on free Render and Neon services and added a public HTTPS verification workflow. The candidate needs to independently review, run, and understand the implementation and trade-offs before submission and the personal walkthrough.
