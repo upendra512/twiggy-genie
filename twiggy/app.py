@@ -115,6 +115,37 @@ def restaurants(uid:UserID,query:str="",cuisine:str="",max_price:float|None=None
 def menu(restaurant_id:str,uid:UserID,query:str=""):
     return commerce.get_menu(uid,restaurant_id,query=query)
 
+# Invite tokens are carried in a dedicated request header, never in URLs,
+# and cannot be used as an account/MCP bearer token.
+GroupToken=Annotated[str,Header(alias="X-Group-Invite",min_length=1,max_length=128)]
+
+def private_json(data):
+    return JSONResponse(data,headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+
+@app.post("/api/groups")
+def create_group(uid:UserID):
+    return private_json(commerce.create_group(uid))
+
+@app.delete("/api/groups")
+def revoke_group(uid:UserID):
+    return private_json(commerce.revoke_group(uid))
+
+@app.get("/api/group/cart")
+def guest_cart(invite:GroupToken):
+    return private_json(commerce.group_cart(invite))
+
+@app.get("/api/group/search")
+def guest_search(invite:GroupToken,query:str=""):
+    return private_json(commerce.group_search(invite,query[:120]))
+
+class GroupAddition(BaseModel):
+    dish_id:str=Field(min_length=1,max_length=100)
+    quantity:int=Field(default=1,ge=1,le=10)
+
+@app.post("/api/group/items")
+def add_group_item(data:GroupAddition,invite:GroupToken):
+    return private_json(commerce.group_add(invite,data.dish_id,data.quantity))
+
 @app.get("/api/cart")
 def cart(uid:UserID):
     return commerce.view_cart(uid)
@@ -213,6 +244,10 @@ STATIC=Path(__file__).parent/"static"
 def index():
     page=STATIC/"index.html"
     return FileResponse(page) if page.exists() else HTMLResponse("<h1>Twiggy Genie</h1><p>Backend is online. Web client is under construction.</p>")
+
+@app.get("/group",response_class=HTMLResponse)
+def group_page():
+    return FileResponse(STATIC/"group.html",headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
 
 if STATIC.is_dir():
     app.mount("/static",StaticFiles(directory=STATIC),name="static")
