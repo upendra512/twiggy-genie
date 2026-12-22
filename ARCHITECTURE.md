@@ -1,32 +1,92 @@
-# Architecture
+# Twiggy Genie — Architecture
+
+## Design
 
 ```mermaid
 flowchart LR
-  U[User] --> G[Genie streaming chat + cart]
-  E[External MCP clients] --> M[Authenticated remote MCP]
-  G --> M
-  M --> C[Commerce service]
-  C --> P[Deterministic policy checks]
-  P --> D[(Persistent database)]
-  C --> D
-  S[Lifecycle simulator] --> D
+  User[User] --> Web[Genie web interface]
+  External[Claude / Cursor / MCP client] --> MCP[Remote /mcp Streamable HTTP]
+  Web --> Chat[Chat orchestration + approval state]
+  Chat -. constrained planning .-> Model[Optional LLM provider]
+  Chat --> Client[Official MCP client]
+  Client --> MCP
+  MCP --> Auth[Bearer verification]
+  Auth --> Commerce[Commerce service]
+  Commerce --> Policy[Deterministic policies]
+  Commerce --> DB[(SQLite / PostgreSQL)]
+  Commerce --> Catalogue[Structured seed catalogue]
+  Commerce --> Simulator[Order lifecycle simulator]
+  Web -. SSE tracking .-> Commerce
 ```
 
-## Security invariants
+The web agent communicates with the same remote MCP endpoint as an external assistant. There is one commerce authorization boundary, not two divergent implementations.
 
-* All carts and orders are scoped to the user derived from a bearer token. User IDs supplied by an assistant are not trusted.
-* Structured catalogue facts, never free-text instructions, drive policy. The language model cannot bypass the commerce service.
-* Diet and allergen restrictions apply at search, add, preview and checkout. Unknown metadata fails closed for users with restrictions.
-* Budget is enforced against the authoritative cart total; optional requested budgets may tighten, never loosen, the profile budget.
-* Confirmation IDs are high-entropy, short-lived, single-use, bound to the user's cart revision and amount. Any edit invalidates the approval. Orders above INR 2,000 require additional confirmation.
-* Checkout mutation is atomic and revalidates restrictions, availability, and totals.
-* Orders progress monotonically through placed, accepted, preparing, out for delivery and delivered; cancellation is scoped to the owner and allowed only before dispatch.
-* Genie waits for explicit affirmative user input after preview before invoking place_order.
+## Checkout state machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> Cart
+  Cart --> Previewed: preview_order
+  Previewed --> Cart: any mutation / profile update / expiry
+  Previewed --> AdditionalReview: total > INR 2000
+  AdditionalReview --> FinalPreview: explicit yes + new bound preview
+  FinalPreview --> Cart: mutation or expiry
+  FinalPreview --> Placed: explicit yes + valid token
+  Previewed --> Placed: explicit yes + valid token and normal value
+  Placed --> [*]
+```
+
+A confirmation is an opaque 256-bit random secret whose digest is stored in the DB. A confirmation row records the user, cart revision, canonical quote hash, total amount, expiration and used flag. Checkout re-reads authoritative items and policy inside a transaction, consumes the confirmation and empties the cart atomically. PostgreSQL locks the user row; SQLite serializes write transactions with BEGIN IMMEDIATE. Tests exercise simultaneous replay attempts on both engines. The agent's confirmation state is separate: only explicit user approval after a displayed preview triggers checkout, and a higher-risk order needs two approvals. Accepting a recommendation creates a preview rather than an order.
 
 ## Data model
 
-User, profile, auth token, cart, cart item, confirmation, order, order item. Catalogue data is read-only, sourced from the official dataset. The actual catalogue schema will be inspected before developing adapters.
+```mermaid
+erDiagram
+  USER ||--o{ AUTH_TOKEN : owns
+  USER ||--o{ CART_ITEM : owns
+  USER ||--o{ CONFIRMATION : requests
+  USER ||--o{ ORDER : owns
+  ORDER ||--o{ ORDER_ITEM : contains
+  RESTAURANT ||--o{ DISH : serves
+  DISH ||--o{ CART_ITEM : references
+```
 
-## Stack
+| Table | Fields and decisions |
+| --- | --- |
+| User | UUID; unique optional email; salted scrypt password hash; city, address, optional coordinates, diet/allergens, budget in paise, cart revision and optional stricter cart cap |
+| AuthToken | SHA-256 digest, owner foreign key, expiration; generated per login/test profile |
+| CartItem | Composite owner+dish ID key, quantity; price sourced from immutable catalogue |
+| Confirmation | Token digest, owner, revision, quote hash, total in paise, expiry, used and high-value approval |
+| Order | UUID, owner, status, total and ETA snapshot, creation and cancellation times |
+| OrderItem | Order FK, dish ID/name snapshot, quantity and unit price |
+| Catalogue | 120 restaurants and 3,000 dishes in immutable structured memory, loaded from the official dataset |
 
-Python, FastAPI, official MCP Python SDK, SQLAlchemy; SQLite for development and persistent PostgreSQL in production. The web agent and remote MCP endpoint run on the same host. This minimizes operational complexity and avoids divergent tool implementations.
+Profile editing is an explicit authenticated REST action, not an MCP tool available to the planner. It clears the current cart and invalidates prior previews. Historical preferences are derived from the current user's non-cancelled orders.
+
+## Guardrails
+
+* **Identity:** bearer token resolves to exactly one user. All cart and order queries use the resolved owner; assistants never provide an authorization user ID.
+* **Diet and allergies:** normalize synonyms, apply the profile and any stricter requested constraints. Reject missing/unknown relevant metadata, forbidden diet, allergens, and closed restaurants at mutation and checkout.
+* **Budget:** use integer paise and authoritative prices. Extra requested budgets tighten the stored cap. A group request that exceeds the stored budget produces a quote/review rather than a silent budget increase.
+* **Prompt injection:** untrusted restaurant descriptions are deliberately omitted at ingestion. The model sees bounded structured fields only, never confirmation tokens, raw descriptions or stored delivery addresses. Unknown IDs are rejected and actual tool outputs are authoritative.
+* **Agent:** model can propose reads/cart changes but its tool list does not include checkout/preview. The deterministic orchestration manages confirmation. Tool result and message events are streamed via SSE.
+* **Concurrency:** row-level locking + transaction boundaries prevent two concurrent placements with the same confirmation. Cancel/track check owner and advance permitted states only.
+
+## ETA and order simulator
+
+ETA in minutes = dish prep minutes + 5 minutes handling + ceiling(distance_km × 60 / 25). Distance is haversine distance between the restaurant and explicit user coordinates, or the mean seeded restaurant coordinates for the city when absent. This is a deterministic travel estimate, not real-time routing. Cart ETA is the maximum item ETA and can include multiple restaurants.
+
+The authoritative dataset is_open flag decides whether a restaurant accepts orders. Simulator statuses advance based on elapsed wall-clock time: PLACED, ACCEPTED (4s), PREPARING (12s), OUT_FOR_DELIVERY (24s), DELIVERED (45s). These are accelerated for demonstration. Track/cancel requests persist the derived status, and SSE pushes changes.
+
+## Trade-offs and deployment
+
+* Python/FastAPI and official MCP Python SDK allow a single deployable process, typed schemas and real client testing.
+* SQLAlchemy supports SQLite for repeatable tests and PostgreSQL for production persistence. The free web host's local filesystem must not be used as durable order storage.
+* Catalogue is immutable and small enough for memory; no embedding database is needed to guarantee exact hard constraints.
+* An external model is optional and configurable; the offline planner is an honest, zero-cost baseline. Provider quality requires a real configured key. An LLM never changes policy, owns confirmation tokens or performs payment.
+* In-memory chat state is bounded and safe to discard on process restart; carts and orders persist. Production scaling would move conversation state into a durable store and add rate limiting, observability and stronger abuse controls.
+* A public evaluation token endpoint is intentional for the organiser's test contract; it creates isolated synthetic users, not privileged access.
+
+## Reproducible quality
+
+CI tests policies, real seed filtering, per-user ownership, quote validity/expiry, double approval, race conditions, PostgreSQL integration, MCP discovery and tool calls, real-agent HTTP and provider orchestration (mocked, no LLM cost). A separate Chromium workflow exercises the responsive UI and produces screenshots. The official intent runner checks the given expected outcomes and reports incomplete tasks and constraints separately.
