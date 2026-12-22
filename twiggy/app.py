@@ -8,7 +8,9 @@ from fastapi import Depends,FastAPI,Header,HTTPException,Request
 from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
-from twiggy import commerce
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from twiggy import commerce,db
 from twiggy.agent import run_turn,state_for
 from twiggy.auth import AuthError,Profile,create_identity,login,resolve_token
 from twiggy.catalog import get_catalog
@@ -92,7 +94,16 @@ async def edit_profile(data:Profile,uid:UserID):
 @app.get("/api/health")
 def health():
     catalog=get_catalog()
-    return {"status":"ok","restaurants":len(catalog.restaurants),"dishes":len(catalog.dishes)}
+    # A live process is not necessarily ready to accept authenticated orders.
+    # Probe the configured database and never expose connection details.
+    try:
+        with db.engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        return JSONResponse({"status":"unavailable","database":"unreachable"},status_code=503,
+                            headers={"Cache-Control":"no-store"})
+    return JSONResponse({"status":"ok","database":"ready","restaurants":len(catalog.restaurants),
+                         "dishes":len(catalog.dishes)},headers={"Cache-Control":"no-store"})
 
 @app.get("/api/restaurants")
 def restaurants(uid:UserID,query:str="",cuisine:str="",max_price:float|None=None,
