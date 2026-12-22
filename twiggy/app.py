@@ -1,12 +1,15 @@
 """Single deployable ASGI app. Run: uvicorn twiggy.app:app."""
+import asyncio
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated,Literal
 from fastapi import Depends,FastAPI,Header,HTTPException,Request
-from fastapi.responses import FileResponse,HTMLResponse,JSONResponse
+from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
 from twiggy import commerce
+from twiggy.agent import run_turn
 from twiggy.auth import AuthError,Profile,create_identity,login,resolve_token
 from twiggy.catalog import get_catalog
 from twiggy.db import initialize
@@ -126,6 +129,53 @@ def track(order_id:str,uid:UserID):
 @app.delete("/api/orders/{order_id}")
 def cancel(order_id:str,uid:UserID):
     return commerce.cancel_order(uid,order_id)
+
+class ChatMessage(BaseModel):
+    message:str=Field(min_length=1,max_length=2000)
+
+def sse(event):
+    return "data: "+json.dumps(event,ensure_ascii=False,separators=(",",":"))+"\n\n"
+
+@app.post("/api/chat")
+async def chat(data:ChatMessage,uid:UserID,authorization:Annotated[str,Header()]):
+    user_profile=commerce.profile_view(uid)
+    async def stream():
+        queue=asyncio.Queue()
+        async def worker():
+            try:
+                await run_turn(uid,authorization,data.message,user_profile,queue.put_nowait)
+            except Exception:
+                queue.put_nowait({"type":"message","text":"The assistant could not connect to Twiggy. No new order was automatically placed."})
+            finally:
+                queue.put_nowait(None)
+        task=asyncio.create_task(worker())
+        try:
+            while True:
+                event=await queue.get()
+                if event is None:
+                    break
+                yield sse(event)
+            yield sse({"type":"done"})
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+    return StreamingResponse(stream(),media_type="text/event-stream",headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+
+@app.get("/api/orders/{order_id}/events")
+async def order_events(order_id:str,uid:UserID):
+    commerce.track_order(uid,order_id)
+    async def stream():
+        last=None
+        for _ in range(60):
+            order=commerce.track_order(uid,order_id)
+            if order["status"]!=last:
+                yield sse({"type":"order","order":order})
+                last=order["status"]
+            if last in {"DELIVERED","CANCELLED"}:
+                break
+            await asyncio.sleep(2)
+    return StreamingResponse(stream(),media_type="text/event-stream",headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
 
 STATIC=Path(__file__).parent/"static"
 
