@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Group order — Twiggy Genie</title><link rel="stylesheet" href="/static/styles.css"><script src="/static/group.js" defer></script></head>
+<body><header class="top"><a class="brand" href="/"><span class="mark">✳</span>Twiggy Genie</a><span class="status">Shared order</span></header>
+<main class="layout"><section class="panel chat"><div class="chat-header"><div><h1>What are you bringing?</h1><p>Add food to your friend's group cart. Their preferences and budget apply to all additions.</p></div></div>
+<form id="searchForm" class="composer"><label>Find dishes<input id="query" maxlength="120" placeholder="Dosa, paneer, biryani…"></label><button class="primary" type="submit">Search safe options</button></form>
+<div class="messages"><div id="results" class="cart-items"></div><p id="guestStatus" role="status">Checking invitation…</p></div>
+</section><aside class="sidebar"><section class="panel cart"><div class="section-top"><h2>Shared cart</h2><button class="quiet" id="refresh">Refresh</button></div><div id="items" class="cart-items"></div><div class="totals"><div><span>Total</span><strong id="total">—</strong></div><div><span>Remaining budget</span><strong id="remaining">—</strong></div></div><p class="safe-note">Guest access cannot place orders. The host reviews and confirms the latest cart.</p></section></aside></main></body></html>
