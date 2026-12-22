@@ -233,8 +233,8 @@ async def offline(turn:Turn,text:str,profile:dict):
         qty=words.get(qty_match.group(1)) or int(qty_match.group(1))
         qty=min(50,max(1,qty))
     explicit_budget=bool(re.search(r"under|below|within|budget|less than|up to|₹",text,re.I))
-    if qty>1 and explicit_budget:
-        filters["max_price"]=budget/qty
+    if qty>1:
+        filters["max_price"]=max(0.01,(budget-cart["total"])/qty)
     result=await turn.call("search_restaurants",{**filters,"limit":20})
     choices=[d for r in result["restaurants"] for d in r["matching_dishes"]]
     if not choices and filters.get("query") and filters.get("cuisine"):
@@ -242,11 +242,21 @@ async def offline(turn:Turn,text:str,profile:dict):
         widened={k:v for k,v in filters.items() if k!="cuisine"}
         result=await turn.call("search_restaurants",{**widened,"limit":20})
         choices=[d for r in result["restaurants"] for d in r["matching_dishes"]]
+    if not choices and qty>1 and not explicit_budget:
+        # First try a complete quantity within the saved budget. If impossible,
+        # obtain a real per-item quote and ask before changing the cart.
+        quote_filters={**filters,"max_price":budget}
+        result=await turn.call("search_restaurants",{**quote_filters,"limit":20})
+        choices=[d for r in result["restaurants"] for d in r["matching_dishes"]]
+        if not choices and quote_filters.get("query") and quote_filters.get("cuisine"):
+            quote_filters.pop("cuisine")
+            result=await turn.call("search_restaurants",{**quote_filters,"limit":20})
+            choices=[d for r in result["restaurants"] for d in r["matching_dishes"]]
     if swap:
         choices=[d for d in choices if d["id"]!=cart["items"][0]["dish_id"]]
     if not choices:
         return "I couldn't find a dish that meets all of your requirements. I will not relax allergies, diet, or budget. Would you like an alternative cuisine or a different delivery time?"
-    best=sorted(choices,key=lambda d:(-d["rating"],d["eta_minutes"],d["price"]))[0]
+    best=sorted(choices,key=lambda d:(d["price"]*qty+cart["total"]>budget,-d["rating"],d["eta_minutes"],d["price"]))[0]
     if re.search(r"\b(show|find|recommend|suggest|browse|options)\b",q) and not re.search(r"\border\b|\badd\b|\bbuy\b",q):
         return "Here are safe options: "+"; ".join(f"{d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for d in choices[:3])+". Which would you like?"
     quoted_total=best["price"]*qty+cart["total"]
