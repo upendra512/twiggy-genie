@@ -56,6 +56,10 @@ def inspect(destination: Path) -> None:
                         print(" profile fields:", sorted({k for row in rows for k in row.get("profile",{})}))
                         print(" expected fields:", sorted({k for row in rows for k in row.get("expect",{})}))
                         print(" example intent:", {k:rows[0][k] for k in ("id","text","expect")})
+                    if path.name == "dishes.json" and rows:
+                        names=sorted({row["name"] for row in rows})
+                        print(" dish name vocabulary:",len(names),names[:85])
+                        print(" catalogue price range:",min(row["price"] for row in rows),max(row["price"] for row in rows))
         elif path.suffix.lower() == ".csv":
             print(" columns:",path.read_text(encoding="utf-8-sig").splitlines()[0])
 
