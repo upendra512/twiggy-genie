@@ -250,7 +250,7 @@ async def llm(turn:Turn,text:str,profile:dict):
     tools=[{"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.inputSchema}}
            for t in definitions if t.name in MODEL_TOOLS and (t.name!="cancel_order" or "cancel" in text.casefold())]
     allowed={t["function"]["name"] for t in tools}
-    messages=[{"role":"system","content":SYSTEM+" Profile: "+json.dumps(profile)}]+turn.state.history[-12:]+[{"role":"user","content":text}]
+    messages=[{"role":"system","content":SYSTEM+" Profile: "+json.dumps({k:profile[k] for k in ("city","diet","allergens","budget")})}]+turn.state.history[-12:]+[{"role":"user","content":text}]
     endpoint=os.environ["LLM_BASE_URL"].rstrip("/")+"/chat/completions"
     async with httpx.AsyncClient(timeout=35) as client:
         for _ in range(6):
