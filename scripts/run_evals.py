@@ -23,10 +23,13 @@ def text_of(events):
 
 def evaluate(client,intent):
     started=time.perf_counter()
-    p=intent["profile"]
+    # The published intent profiles are partial overrides, not complete signup forms.
+    p={"diet":"nonveg","allergens":[],"city":"Bengaluru","budget":500,**intent["profile"]}
+    p={k:v for k,v in p.items() if v is not None}
     expected=intent["expect"]
     resp=client.post("/api/eval/token",json=p)
-    resp.raise_for_status()
+    if resp.status_code!=200:
+        raise ValueError(f"Token fixture rejected: HTTP {resp.status_code}; profile keys={sorted(p)}; {resp.text[:350]}")
     headers={"Authorization":"Bearer "+resp.json()["token"]}
     first=chat(client,headers,intent["text"])
     selection=client.get("/api/cart",headers=headers)
@@ -110,11 +113,11 @@ def main():
             try:
                 result=evaluate(client,intent)
             except Exception as exc:
-                result={"id":intent["id"],"success":False,"checks":{},"violations":[],"error":type(exc).__name__,
+                result={"id":intent["id"],"success":False,"checks":{},"violations":[],"error":type(exc).__name__+": "+str(exc)[:350],
                         "tool_calls":0,"latency_ms":0,"modes":[],"prompt_tokens":0,"completion_tokens":0}
             rows.append(result)
             print(f"intent {result['id']:02}: {'PASS' if result['success'] else 'FAIL'} "
-                  f"checks={result['checks']} violations={result['violations']}",flush=True)
+                  f"checks={result['checks']} violations={result['violations']} error={result.get('error','')}",flush=True)
     prompt=sum(r["prompt_tokens"] for r in rows)
     completion=sum(r["completion_tokens"] for r in rows)
     modes=sorted({m for r in rows for m in r["modes"]})
