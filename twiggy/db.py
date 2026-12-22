@@ -30,6 +30,13 @@ class AuthToken(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"),index=True)
     expires_at: Mapped[float] = mapped_column(Float)
 
+class GroupInvite(Base):
+    """Hash-only capability. Sharing authorizes cart additions, not account access."""
+    __tablename__ = "group_invites"
+    digest: Mapped[str] = mapped_column(String(64),primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"),index=True)
+    expires_at: Mapped[float] = mapped_column(Float)
+
 class CartItem(Base):
     __tablename__ = "cart_items"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"),primary_key=True)
