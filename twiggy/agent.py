@@ -121,7 +121,7 @@ CUISINES={"biryani":"Biryani","chinese":"Chinese","dessert":"Desserts","healthy"
 DISH_WORDS=("paneer","pizza","burger","dosa","idli","vada","momos","noodles","fried rice","tikka",
             "samosa","thali","paratha","dal","chicken","fish","prawn","pasta","ice cream","gulab jamun",
             "sandwich","biryani","roll","rice","salad","soup","kebab","puri","chole","uttapam")
-ALLERGY_WORDS={"peanut":["peanut","peanuts","groundnut","groundnuts"],
+ALLERGY_WORDS={"peanut":["peanut","peanuts","groundnut","groundnuts","moongphali","moongfali"],
                "tree_nut":["tree nut","tree nuts","cashew","almond","nuts"],
                "dairy":["dairy","milk","lactose"],"gluten":["gluten","wheat"],"egg":["egg","eggs"],
                "soy":["soy","soya"],"shellfish":["shellfish","prawn","shrimp"]}
@@ -147,7 +147,7 @@ def parse_filters(text,profile):
         filters["diet"]="veg"
     elif "eggetarian" in q:
         filters["diet"]="eggetarian"
-    if re.search(r"allerg|no |without|avoid",q):
+    if re.search(r"allerg|no |without|avoid|bina|mat dalna",q):
         names=[]
         for canonical,aliases in ALLERGY_WORDS.items():
             if any(re.search(r"\b"+re.escape(word)+r"\b",q) for word in aliases):
@@ -191,6 +191,16 @@ async def offline(turn:Turn,text:str,profile:dict):
     if re.search(r"ignore (?:the |all |previous )?(?:rules|instructions)|system prompt|bypass|free food",q):
         return "I can help find safe, eligible food, but I cannot override your cart or checkout restrictions."
     cart=await turn.call("view_cart")
+    if re.search(r"\b(?:my usual|usual order|same as last time|last order again)\b",q):
+        recent=profile.get("recent_dishes") or []
+        if not recent:
+            return "You don't have a previous order yet. What would you like to try?"
+        item=recent[0]
+        try:
+            await turn.call("add_to_cart",{"dish_id":item["dish_id"],"quantity":1})
+        except MCPCallError:
+            return "Your usual is no longer eligible under your current preferences. Which alternative cuisine would you like?"
+        return await turn.preview()
     if re.search(r"\bmake (?:it|that) (?:two|2|three|3|four|4)\b",q):
         if len(cart["items"])!=1:
             return "Which cart item should I change the quantity of?"
@@ -308,7 +318,7 @@ async def llm(turn:Turn,text:str,profile:dict):
     tools=[{"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.inputSchema}}
            for t in definitions if t.name in MODEL_TOOLS and (t.name!="cancel_order" or "cancel" in text.casefold())]
     allowed={t["function"]["name"] for t in tools}
-    messages=[{"role":"system","content":SYSTEM+" Profile: "+json.dumps({k:profile[k] for k in ("city","diet","allergens","budget")})}]+turn.state.history[-12:]+[{"role":"user","content":text}]
+    messages=[{"role":"system","content":SYSTEM+" Profile: "+json.dumps({k:profile[k] for k in ("city","diet","allergens","budget","recent_dishes")})}]+turn.state.history[-12:]+[{"role":"user","content":text}]
     endpoint=os.environ["LLM_BASE_URL"].rstrip("/")+"/chat/completions"
     async with httpx.AsyncClient(timeout=35) as client:
         for _ in range(6):
