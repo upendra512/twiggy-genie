@@ -72,7 +72,7 @@ Preview must precede each placement. Optional preview diet, allergen and budget 
 | G2 Preference memory | Implemented: owner-scoped ordered dishes, “my usual” |
 | G3 Tracking | Implemented: authenticated live status SSE |
 | Bonus | Browser speech input/output implemented, browser-dependent; basic Hinglish synonyms plus LLM-language support. Shared group links/weather are not implemented. |
-| Production deployment | Live on Render Free + Neon Free; public HTTPS MCP smoke passed, 40 hosted intents evaluated. Public browser verification tracked in CI. |
+| Production deployment | Live on Render Free + Neon Free; public HTTPS MCP smoke passed; 40 hosted intents evaluated; fresh desktop/mobile Chromium checkout passed. |
 
 ## Evaluation
 
@@ -110,7 +110,7 @@ python -m scripts.smoke_live --base-url https://twiggy-genie-phtp.onrender.com
 
 The smoke command checks readiness (including a real database probe), all eight typed MCP tools over HTTPS, safe catalogue results, user isolation, invalid and replayed confirmations, and a synthetic simulated order/cancellation. It does not print test tokens or confirmation IDs. You can also manually run the GitHub Actions **Validate Twiggy Genie** workflow with its optional `live_base_url` input. Never put credentials in that input or in the repo.
 
-The [public deployment verification workflow](https://github.com/upendra512/twiggy-genie/actions/runs/51087333086) runs the public MCP smoke, official intents, and fresh desktop/mobile browser tests. Do not submit a live link before verifying these results and a browser chat checkout. Cold starts, free quotas and LLM provider limits are deployment constraints; paid plans are not required for this project.
+The [public deployment verification workflow](https://github.com/upendra512/twiggy-genie/actions/runs/51087333086) completed both its API and browser jobs on 22 December 2026. A fresh desktop browser completed cart preview, explicit confirmation, tracking and profile editing; a fresh mobile viewport completed sign-in and fit without horizontal overflow. Screenshots are in the public-browser-screenshots artifact. Incognito manual review is still recommended before submission. Cold starts, free quotas and LLM provider limits are deployment constraints; paid plans are not required for this project.
 
 ## Repository guide
 
