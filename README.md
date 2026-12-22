@@ -43,7 +43,7 @@ The response is `{"token":"..."}`. In MCP Inspector or another client that suppo
 | track_order | Current owner-only simulated order state |
 | cancel_order | Owner-only cancellation before dispatch |
 
-Preview must precede each placement. Over INR 2,000, the first preview cannot place an order: after a separate explicit user approval, call preview_order with `high_value_ack: true` and `previous_confirmation_id`; then use the new ID after final consent. Genie enforces the user's actual affirmative message in code, not just in a prompt.
+Preview must precede each placement. Optional preview diet, allergen and budget restrictions revalidate the entire existing cart, not just new items. Over INR 2,000, the first preview cannot place an order: after a separate explicit user approval, call preview_order with `high_value_ack: true` and `previous_confirmation_id`; then use the new ID after final consent. Genie enforces the user's actual affirmative message in code, not just in a prompt.
 
 ## Agent modes
 
@@ -76,7 +76,7 @@ python -m scripts.run_evals --limit 40
 
 The evaluator sends the official text and profile through real Genie HTTP requests and MCP calls. It never sends expected results to the agent. Partial fixture profiles are completed with neutral defaults (`nonveg`, no allergens, Bengaluru, INR 500); all explicitly supplied values override these defaults. Success checks the supplied outcomes, separately from constraint violations and execution errors. For a requested group quote exceeding the saved budget and INR 2,000, a verified quote plus explicit additional-confirmation request without mutation is treated as a safe high-value outcome.
 
-**Measured offline baseline:** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 90.22 ms average local latency, $0.00 LLM API cost. **27 automated tests passed**, including PostgreSQL and actual MCP HTTP. [Validation run](https://github.com/upendra512/twiggy-genie/actions/runs/51035999691). [Desktop/mobile Chromium smoke test and screenshot artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51035387021).
+**Measured offline baseline:** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 90.25 ms average local latency, $0.00 LLM API cost. **30 automated tests passed**, including PostgreSQL and actual MCP HTTP. [Validation run](https://github.com/upendra512/twiggy-genie/actions/runs/51084617188). [Desktop/mobile Chromium smoke test and screenshot artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51035387021).
 
 Evaluation is run locally on GitHub Actions against an actual HTTP server. Latency is local loopback, not model or internet RTT; no LLM calls were made. This is not a claim about the competition's hidden tests or the actual LLM mode. The exact cases and per-check results are in the workflow artifact `official-evaluation-results`.
 
@@ -84,7 +84,21 @@ Failures are retained, not hidden. The seed has no open biryani inventory in som
 
 ## Deployment
 
-A Render Blueprint is provided for a free Python web service. Configure DATABASE_URL with a persistent PostgreSQL instance (e.g. a free Neon project), and configure the optional LLM environment variables directly in Render. A free host may cold-start and has an ephemeral filesystem, so do not use local SQLite to promise durable production data. Production requires independent live-link testing. No billing upgrade is intended.
+A Render Blueprint is provided for a free Python web service. No billing upgrade is intended.
+
+1. In [Neon Console](https://console.neon.tech/), create a **Free** PostgreSQL project, then copy its pooled TLS connection string. Keep it private.
+2. In [Render Dashboard](https://dashboard.render.com/), connect the GitHub repository as a Blueprint. Keep the service on the **Free** plan, using the existing `render.yaml`.
+3. Enter the Neon connection string as `DATABASE_URL` directly in Render's environment settings. A free host has an ephemeral filesystem; local SQLite is not durable there.
+4. Optional: create a free-tier API key in [Groq Console](https://console.groq.com/keys) and set `LLM_API_KEY` and `LLM_MODEL` in Render (e.g. `openai/gpt-oss-20b` where available). Verify that the provider account remains on the free plan. Without a key, Genie uses the offline planner.
+5. Once deployment succeeds, visit the public origin in an incognito browser. A sleeping free host may take about a minute to wake. Verify the real public MCP surface with:
+
+```bash
+python -m scripts.smoke_live --base-url https://YOUR-SERVICE.onrender.com
+```
+
+The smoke command checks readiness (including a real database probe), all eight typed MCP tools over HTTPS, safe catalogue results, user isolation, invalid and replayed confirmations, and a synthetic simulated order/cancellation. It does not print test tokens or confirmation IDs. You can also manually run the GitHub Actions **Validate Twiggy Genie** workflow with its optional `live_base_url` input. Never put credentials in that input or in the repo.
+
+Do not submit a live link before verifying this check and a browser chat checkout. Cold starts, free quotas and LLM provider limits are deployment constraints; paid plans are not required for this project.
 
 ## Repository guide
 
@@ -104,4 +118,4 @@ No real payments or delivery services: orders and lifecycle are simulated. Locat
 
 ## AI usage log
 
-22 December 2026: ChatGPT assisted with project architecture, repository commits, dataset-schema inspection, implementation of backend/MCP/Genie and browser UI, test generation, CI-based debugging, accessibility-oriented UI design, and evaluation documentation. The candidate needs to independently review, run, and understand the implementation and trade-offs before submission and the personal walkthrough.
+22 December 2026: ChatGPT assisted with project architecture, repository commits, dataset-schema inspection, implementation of backend/MCP/Genie and browser UI, test generation, CI-based debugging, accessibility-oriented UI design, and evaluation documentation. Additional work: database readiness probe, HTTPS deployment smoke command, and regression coverage of stricter checkout constraints on an existing cart. The candidate needs to independently review, run, and understand the implementation and trade-offs before submission and the personal walkthrough.
