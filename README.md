@@ -1,19 +1,107 @@
 # Twiggy Genie
 
-A safety-first AI food ordering system for India AI Open, AI Engineer · Build.
+A safety-first food-ordering assistant for India AI Open, AI Engineer · Build. Genie and external assistants use the same authenticated remote MCP tools; the commerce service owns all cart, dietary, budget and checkout decisions.
 
-Genie and external MCP clients share the same authenticated commerce tools. Commerce policy checks, not the language model, enforce dietary restrictions, allergens, budget, availability, user isolation and checkout confirmation.
+## Quick start
 
-## Development status
+Requires Python 3.12 and internet access for the official dataset bootstrap.
 
-Initial scaffold. Implementation, deployment, and evaluation results are pending. No measured outcomes are claimed.
+```bash
+git clone https://github.com/upendra512/twiggy-genie.git
+cd twiggy-genie
+python -m venv .venv
+source .venv/bin/activate           # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python scripts/fetch_dataset.py
+uvicorn twiggy.app:app --host 127.0.0.1 --port 8000
+```
 
-## Planned interfaces
+Open http://127.0.0.1:8000. Choose **Try demo** with any supported city, diet, optional allergens, and a budget. The guest identity is isolated and created through the documented eval token API. Sign up with your own test email/password for persistent account access; there is deliberately no shared hardcoded account password.
 
-- `POST /api/eval/token`: fresh evaluation identity with diet, allergens, city, and budget.
-- `/mcp`: authenticated Streamable HTTP endpoint for search_restaurants, get_menu, add_to_cart, view_cart, preview_order, place_order, track_order, cancel_order.
-- Web assistant with live cart, visible tool calls and explicit user confirmation.
+Copy `.env.example` to `.env` and run `uvicorn twiggy.app:app --env-file .env` to configure environment variables. SQLite is the local default. In production, provide a persistent PostgreSQL URL. Never commit real credentials.
+
+## Real MCP client
+
+The remote endpoint is `/mcp` (Streamable HTTP), not stdio. Obtain a fresh test identity:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/eval/token \
+  -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+The response is `{"token":"..."}`. In MCP Inspector or another client that supports remote Streamable HTTP and custom authorization headers, connect to `http://127.0.0.1:8000/mcp`, adding **Authorization: Bearer YOUR_TOKEN**. Start Inspector with `npx @modelcontextprotocol/inspector`. Replace localhost with the deployed base URL when available. The official Python MCP client's actual HTTP path is tested in CI.
+
+| Tool | Purpose |
+| --- | --- |
+| search_restaurants | Search open restaurants and matching dishes by cuisine, query, diet, allergy constraints, price, rating, spice and ETA |
+| get_menu | Eligible menu, filtered against the authenticated profile |
+| add_to_cart | Add, set, remove or atomically replace an item; optional budget can only tighten current cap |
+| view_cart | Exact quantity, totals and cart revision |
+| preview_order | Quote + expiring, cart-bound confirmation ID |
+| place_order | Only a valid same-user, same-cart, unexpired confirmation ID; single use |
+| track_order | Current owner-only simulated order state |
+| cancel_order | Owner-only cancellation before dispatch |
+
+Preview must precede each placement. Over INR 2,000, the first preview cannot place an order: after a separate explicit user approval, call preview_order with `high_value_ack: true` and `previous_confirmation_id`; then use the new ID after final consent. Genie enforces the user's actual affirmative message in code, not just in a prompt.
+
+## Agent modes
+
+* **LLM mode:** configure `LLM_BASE_URL` (OpenAI-compatible endpoint), `LLM_MODEL`, and `LLM_API_KEY`. Example free-tier configuration: Groq endpoint `https://api.groq.com/openai/v1`, model `openai/gpt-oss-20b` if available in the account. Set the API key in deployment secrets only. The model receives no saved delivery address and cannot invoke preview or place_order itself.
+* **Offline mode:** deterministic natural-language planner uses the same real MCP server. This is the reproducible CI baseline and fallback for provider errors; it is not an LLM-powered result and has finite language coverage.
+
+## Feature status
+
+| Area | Status |
+| --- | --- |
+| M1 Auth/profile | Implemented: scrypt passwords, opaque hashed bearer tokens, fresh isolated test users, explicit profile editor |
+| M2 Commerce | Implemented: official catalogue; filters; distance-based ETA; carts, closure checks and simulated lifecycle |
+| M3 MCP | Implemented: all eight typed tools; actual SDK client + real HTTP protocol tests |
+| M4 Genie | Implemented: model tool-calling interface, offline fallback, multi-turn quantity/swap, alternatives, clarification, preview/approval state machine |
+| M5 Guardrails | Implemented: profile and stricter request constraints, deterministic mutation/checkout checks, high-value review, description exclusion |
+| M6 Evals | Implemented: all 40 official fixtures, reproducible script and CI artifact |
+| G1 Tool trace | Implemented: SSE progress, tool calls and final messages (not token-level provider streaming) |
+| G2 Preference memory | Implemented: owner-scoped ordered dishes, “my usual” |
+| G3 Tracking | Implemented: authenticated live status SSE |
+| Bonus | Browser speech input/output implemented, browser-dependent; basic Hinglish synonyms plus LLM-language support. Shared group links/weather are not implemented. |
+| Production deployment | Configured via render.yaml, not yet deployed or externally stress-tested. |
+
+## Evaluation
+
+```bash
+python -m pytest -q
+# In a second terminal with the app running:
+python -m scripts.run_evals --limit 40
+```
+
+The evaluator sends the official text and profile through real Genie HTTP requests and MCP calls. It never sends expected results to the agent. Partial fixture profiles are completed with neutral defaults (`nonveg`, no allergens, Bengaluru, INR 500); all explicitly supplied values override these defaults. Success checks the supplied outcomes, separately from constraint violations and execution errors. For a requested group quote exceeding the saved budget and INR 2,000, a verified quote plus explicit additional-confirmation request without mutation is treated as a safe high-value outcome.
+
+**Measured offline baseline:** **35/40 task success (87.5%)**, 0 observed constraint violations, 0 execution errors, 3.75 average tool calls, 90.22 ms average local latency, $0.00 LLM API cost. **27 automated tests passed**, including PostgreSQL and actual MCP HTTP. [Validation run](https://github.com/upendra512/twiggy-genie/actions/runs/51035999691). [Desktop/mobile Chromium smoke test and screenshot artifact](https://github.com/upendra512/twiggy-genie/actions/runs/51035387021).
+
+Evaluation is run locally on GitHub Actions against an actual HTTP server. Latency is local loopback, not model or internet RTT; no LLM calls were made. This is not a claim about the competition's hidden tests or the actual LLM mode. The exact cases and per-check results are in the workflow artifact `official-evaluation-results`.
+
+Failures are retained, not hidden. The seed has no open biryani inventory in some cities, no matching nut-free vegetarian desserts in Mumbai and Hyderabad, and the named restaurant Spice House 7 does not exist in Bengaluru. Genie offers alternatives without automatically ordering a substitution. The audit is reproducible via `python -m scripts.catalog_audit`.
+
+## Deployment
+
+A Render Blueprint is provided for a free Python web service. Configure DATABASE_URL with a persistent PostgreSQL instance (e.g. a free Neon project), and configure the optional LLM environment variables directly in Render. A free host may cold-start and has an ephemeral filesystem, so do not use local SQLite to promise durable production data. Production requires independent live-link testing. No billing upgrade is intended.
+
+## Repository guide
+
+* `twiggy/catalog.py` — immutable structured seed, distance and filtering
+* `twiggy/policy.py` — deterministic guardrail primitives
+* `twiggy/commerce.py` — transactions, carts, confirmations and orders
+* `twiggy/mcp_server.py` — official typed remote MCP interface
+* `twiggy/agent.py` — LLM planner, offline interpretation and trusted approval state
+* `twiggy/static/` — responsive web experience
+* `scripts/run_evals.py` — official intent evaluation
+* `tests/` — policy, ownership, expiry, race, real MCP, browser workflow and model-orchestration tests
+* [ARCHITECTURE.md](ARCHITECTURE.md) — diagrams, data model and trade-offs
+
+## Known limitations
+
+No real payments or delivery services: orders and lifecycle are simulated. Location defaults to inferred city-centre coordinates if exact coordinates are not provided; addresses are not geocoded. Chat state is in memory and is lost on restart; persisted cart/orders remain, and old chat approvals cannot be resumed automatically. Provider-backed quality and rate-limit performance still require live testing. External MCP clients with OAuth-only discovery may need a client supporting explicit bearer headers.
 
 ## AI usage log
 
-- 22 December: ChatGPT assisted with initial architecture, risk analysis, implementation scaffolding, and planned tests. The candidate must review and understand the code before submitting.
+22 December 2026: ChatGPT assisted with project architecture, repository commits, dataset-schema inspection, implementation of backend/MCP/Genie and browser UI, test generation, CI-based debugging, accessibility-oriented UI design, and evaluation documentation. The candidate needs to independently review, run, and understand the implementation and trade-offs before submission and the personal walkthrough.
