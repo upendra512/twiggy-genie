@@ -1,0 +1,42 @@
+name: Live deployment verification
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/live-deployment.yml'
+permissions:
+  contents: read
+concurrency:
+  group: live-smoke
+  cancel-in-progress: true
+jobs:
+  public-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UI_BASE_URL: https://twiggy-genie-phtp.onrender.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt playwright
+      - run: python scripts/fetch_dataset.py
+      - run: python -m playwright install --with-deps chromium
+      - name: Real public MCP checkout and isolation
+        run: python -m scripts.smoke_live --base-url "$UI_BASE_URL"
+      - name: Fresh desktop and mobile browser sessions
+        run: python -m scripts.browser_smoke
+      - name: Evaluate all official intents against the public service
+        run: |
+          python -m scripts.run_evals --base-url "$UI_BASE_URL" --limit 40 --out eval-results/live.json
+          python -c 'import json; s=json.load(open("eval-results/live.json"))["summary"]; assert not s["constraint_violations"] and not s["execution_errors"], s'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-deployment-verification
+          path: |
+            screenshots/
+            eval-results/live.json
+          retention-days: 14
