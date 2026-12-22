@@ -1,0 +1,43 @@
+name: Browser smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'twiggy/static/**'
+      - 'scripts/browser_smoke.py'
+      - '.github/workflows/browser.yml'
+permissions:
+  contents: read
+concurrency:
+  group: browser-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LLM_API_KEY: ""
+      DATABASE_URL: sqlite:///./browser.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python scripts/fetch_dataset.py
+      - name: Real browser interaction
+        run: |
+          uvicorn twiggy.app:app --host 127.0.0.1 --port 8000 > /tmp/twiggy.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8000/api/health; then break; fi
+            sleep 0.25
+          done
+          python -m scripts.browser_smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-screenshots
+          path: screenshots/
