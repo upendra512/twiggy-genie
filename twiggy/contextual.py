@@ -1,6 +1,7 @@
 """Contextual suggestions from real catalogue names; weather is optional and coarse."""
 from __future__ import annotations
 import time
+import asyncio
 import re
 import math
 from datetime import datetime,timezone,timedelta
@@ -22,6 +23,7 @@ WEATHER_TERMS={
     "mild":(),
 }
 CACHE={}
+CACHE_LOCKS={}
 def meal_period(now=None):
     hour=(now or datetime.now(timezone.utc)).astimezone(IST).hour
     if 5<=hour<11:return "breakfast"
@@ -44,7 +46,8 @@ def context_request(text):
     return None
 
 def weather_kind(temperature,code):
-    if 51<=code<=99:return "rainy"
+    if 51<=code<=67 or 80<=code<=82 or 95<=code<=99:return "rainy"
+    if 71<=code<=77 or code in {85,86}:return "cold"
     if temperature>=30:return "hot"
     if temperature<=18:return "cold"
     return "mild"
@@ -54,26 +57,29 @@ async def city_weather(city,center):
 
     Only the public catalog city centroid is shared, never a user's address.
     """
-    key=normalize(city)
-    now=time.monotonic()
-    cached=CACHE.get(key)
-    if cached and cached[0]>now:return cached[1]
     if not center:return None
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            response=await client.get("https://api.open-meteo.com/v1/forecast",
-             params={"latitude":round(center[0],2),"longitude":round(center[1],2),
-                     "current":"temperature_2m,weather_code"})
-            response.raise_for_status()
-            cur=response.json()["current"]
-            temp=float(cur["temperature_2m"])
-            code=int(cur["weather_code"])
-            if not math.isfinite(temp):raise ValueError("invalid temperature")
-            value={"temperature":round(temp),"kind":weather_kind(temp,code)}
-    except (httpx.HTTPError,ValueError,TypeError,KeyError,OverflowError):
-        value=None
-    CACHE[key]=(now+(900 if value else 180),value)
-    return value
+    key=normalize(city)
+    lock=CACHE_LOCKS.setdefault(key,asyncio.Lock())
+    async with lock:
+        # Concurrent requests from the same service city share one forecast
+        # request instead of each consuming the free endpoint's allowance.
+        cached=CACHE.get(key)
+        if cached and cached[0]>time.monotonic():return cached[1]
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                response=await client.get("https://api.open-meteo.com/v1/forecast",
+                 params={"latitude":round(center[0],2),"longitude":round(center[1],2),
+                         "current":"temperature_2m,weather_code"})
+                response.raise_for_status()
+                cur=response.json()["current"]
+                temp=float(cur["temperature_2m"])
+                code=int(cur["weather_code"])
+                if not math.isfinite(temp):raise ValueError("invalid temperature")
+                value={"temperature":round(temp),"kind":weather_kind(temp,code)}
+        except (httpx.HTTPError,ValueError,TypeError,KeyError,OverflowError):
+            value=None
+        CACHE[key]=(time.monotonic()+(900 if value else 180),value)
+        return value
 
 def contextual_rank(dishes,period,weather=None):
     terms=CATEGORIES.get(period,())

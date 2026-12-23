@@ -133,6 +133,7 @@ def test_profile_update_and_preference_memory(identities):
     new=Profile(diet="jain",allergens=["peanut"],city="Delhi",budget=350)
     result=commerce.update_profile(a,new)
     assert result["diet"]=="jain" and result["city"]=="Delhi"
+    assert result["recent_dishes"]==[]  # no stale cross-city favourite
     assert not commerce.view_cart(a)["items"]
     with pytest.raises(commerce.CommerceError):
         commerce.place_order(a,stale["confirmation_id"])
@@ -248,3 +249,59 @@ def test_group_guardrails_expiry_and_rotation(identities):
     commerce.update_profile(a,Profile(city="Delhi",diet="jain",allergens=["peanut"],budget=400))
     with pytest.raises(commerce.CommerceError):
         commerce.group_cart(current)
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_stricter_cart_policy_applies_to_other_clients_and_resets(identities):
+    token=create_identity(Profile(diet="nonveg",allergens=[],city="Bengaluru",budget=5000))
+    uid=resolve_token("Bearer "+token)
+    cat=get_catalog()
+    rids={r.id for r in cat.restaurants.values() if r.city=="Bengaluru" and r.is_open}
+    safe=next(d for d in cat.dishes.values() if d.restaurant_id in rids and d.veg_type=="veg"
+              and d.allergens is not None and not allergen_matches(["peanut"],d.allergens))
+    peanut=next(d for d in cat.dishes.values() if d.restaurant_id in rids and d.veg_type=="veg"
+                and allergen_matches(["peanut"],d.allergens or []))
+    nonveg=next(d for d in cat.dishes.values() if d.restaurant_id in rids and d.veg_type=="nonveg"
+                and d.allergens is not None and not allergen_matches(["peanut"],d.allergens))
+    cart=commerce.add_to_cart(uid,safe.id,diet="veg",exclude_allergens=["groundnuts"])
+    invite=commerce.create_group(uid)["invite"]
+    for d,code in [(peanut,"ALLERGEN_VIOLATION"),(nonveg,"DIET_VIOLATION")]:
+        with pytest.raises(commerce.CommerceError) as ex:
+            commerce.group_add(invite,d.id)
+        assert ex.value.code==code
+        # A second API/MCP client cannot loosen a recorded cart constraint.
+        with pytest.raises(commerce.CommerceError) as ex:
+            commerce.add_to_cart(uid,d.id,diet="nonveg",exclude_allergens=[])
+        assert ex.value.code==code
+    assert commerce.view_cart(uid)==cart
+    for results in (commerce.group_search(invite),commerce.search_restaurants(uid,diet="nonveg")):
+        dishes=[d for r in results["restaurants"] for d in r["matching_dishes"]]
+        assert dishes and all(d["veg_type"] in {"veg","jain"} and d["allergens"] is not None
+                              and not allergen_matches(["peanut"],d["allergens"]) for d in dishes)
+    with db.session() as session:
+        policy=session.get(db.CartPolicy,uid)
+        assert policy.diet=="veg" and policy.allergens==["peanut"]
+    commerce.add_to_cart(uid,safe.id,action="remove",quantity=0)
+    with db.session() as session:
+        assert session.get(db.CartPolicy,uid) is None
+    # The account policy has not changed; clearing the cart starts a new order.
+    assert commerce.add_to_cart(uid,peanut.id)["items"][0]["dish_id"]==peanut.id
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_tightening_preview_invalidates_older_quote_and_survives_restart(identities):
+    uid=resolve_token("Bearer "+create_identity(Profile(diet="nonveg",city="Bengaluru",budget=5000,allergens=[])))
+    cat=get_catalog()
+    rids={r.id for r in cat.restaurants.values() if r.city=="Bengaluru" and r.is_open}
+    safe=next(d for d in cat.dishes.values() if d.restaurant_id in rids and d.veg_type=="veg"
+              and d.allergens is not None and not allergen_matches(["peanut"],d.allergens))
+    commerce.add_to_cart(uid,safe.id)
+    first=commerce.preview_order(uid)
+    stricter=commerce.preview_order(uid,diet="veg",exclude_allergens=["peanut"],budget=safe.price)
+    assert stricter["revision"]>first["revision"] and stricter["budget"]==safe.price
+    with pytest.raises(commerce.CommerceError,match="Confirmation"):
+        commerce.place_order(uid,first["confirmation_id"])
+    # A brand-new SQLAlchemy session sees the persisted restrictions.
+    with db.session() as session:
+        assert session.get(db.CartPolicy,uid).allergens==["peanut"]
+    assert commerce.place_order(uid,stricter["confirmation_id"])["status"]=="PLACED"
+    with db.session() as session:
+        assert session.get(db.CartPolicy,uid) is None

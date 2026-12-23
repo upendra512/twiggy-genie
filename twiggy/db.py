@@ -37,6 +37,13 @@ class GroupInvite(Base):
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"),index=True)
     expires_at: Mapped[float] = mapped_column(Float)
 
+class CartPolicy(Base):
+    """Additional user-requested constraints for this non-empty cart."""
+    __tablename__ = "cart_policies"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"),primary_key=True)
+    diet: Mapped[str | None] = mapped_column(String(20),nullable=True)
+    allergens: Mapped[list] = mapped_column(JSON,default=list)
+
 class CartItem(Base):
     __tablename__ = "cart_items"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"),primary_key=True)

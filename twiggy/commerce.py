@@ -10,8 +10,8 @@ from decimal import Decimal
 from sqlalchemy import select,func,delete
 from twiggy.auth import Profile,digest
 from twiggy.catalog import get_catalog
-from twiggy.db import CartItem,Confirmation,Order,OrderItem,User,GroupInvite,session
-from twiggy.policy import CONFIRMATION_TTL_SECONDS,HIGH_VALUE_LIMIT,normalize,violations
+from twiggy.db import CartItem,Confirmation,Order,OrderItem,User,GroupInvite,CartPolicy,session
+from twiggy.policy import CONFIRMATION_TTL_SECONDS,HIGH_VALUE_LIMIT,normalize,violations,canonical_allergen
 
 class CommerceError(Exception):
     def __init__(self,code:str,message:str):
@@ -33,18 +33,28 @@ def profile_view(uid:str):
         u=require_user(db,uid)
         return {"address":u.address,"city":u.city,"diet":u.diet,"allergens":u.allergens,
                 "budget":as_rupees(u.budget_paise),"latitude":u.latitude,"longitude":u.longitude,
-                "recent_dishes":_recent_dishes(db,uid)}
+                "recent_dishes":_recent_dishes(db,u)}
 
-def _recent_dishes(db,uid:str):
+def _recent_dishes(db,u):
     rows=db.execute(
-        select(OrderItem.dish_id,OrderItem.dish_name,func.sum(OrderItem.quantity).label("quantity"))
+        select(OrderItem.dish_id,func.sum(OrderItem.quantity).label("quantity"))
         .join(Order,OrderItem.order_id==Order.id)
-        .where(Order.user_id==uid,Order.status!="CANCELLED")
-        .group_by(OrderItem.dish_id,OrderItem.dish_name)
-        .order_by(func.sum(OrderItem.quantity).desc(),OrderItem.dish_name)
-        .limit(3)
+        .where(Order.user_id==u.id,Order.status!="CANCELLED")
+        .group_by(OrderItem.dish_id)
+        .order_by(func.sum(OrderItem.quantity).desc(),func.max(Order.created_at).desc(),OrderItem.dish_id)
     ).all()
-    return [{"dish_id":r.dish_id,"name":r.dish_name,"quantity":r.quantity} for r in rows]
+    # Memory is a recommendation, not an excuse to bypass today's policies.
+    # Filter before limiting so an unavailable favourite doesn't hide others.
+    cat=get_catalog()
+    allergens,diet=_cart_constraints(db,u.id)
+    eligible=[]
+    for row in rows:
+        dish=cat.dishes.get(row.dish_id)
+        if dish is not None and dish.price*100<=_effective_budget(u) and cat.eligible(dish,u,allergens,diet):
+            eligible.append({"dish_id":dish.id,"name":dish.name,"quantity":row.quantity})
+            if len(eligible)==3:
+                break
+    return eligible
 
 def update_profile(uid:str,profile:Profile):
     # Only an explicitly authenticated profile action may change saved policy.
@@ -54,6 +64,7 @@ def update_profile(uid:str,profile:Profile):
         for row in _cart_rows(db,uid):
             db.delete(row)
         _revoke_group(db,uid)
+        _clear_cart_policy(db,uid)
         u.city=profile.city
         u.address=profile.address
         u.diet=profile.diet
@@ -67,7 +78,8 @@ def update_profile(uid:str,profile:Profile):
 
 def search_restaurants(uid:str,**filters):
     with session() as db:
-        return {"restaurants":get_catalog().search(require_user(db,uid),**filters)}
+        u=require_user(db,uid)
+        return {"restaurants":get_catalog().search(u,**_cart_filters(db,u,filters))}
 
 def get_menu(uid:str,restaurant_id:str,**filters):
     with session() as db:
@@ -77,13 +89,51 @@ def get_menu(uid:str,restaurant_id:str,**filters):
         if r is None or normalize(r.city)!=normalize(u.city):
             raise CommerceError("NOT_FOUND","Restaurant not found in your city")
         return {"restaurant":catalog.restaurant_view(r),
-                "dishes":catalog.menu(restaurant_id,u,**filters)}
+                "dishes":catalog.menu(restaurant_id,u,**_cart_filters(db,u,filters))}
 
 def _cart_rows(db,uid:str):
     return list(db.scalars(select(CartItem).where(CartItem.user_id==uid)).all())
 
 def _effective_budget(u):
     return min(u.budget_paise,u.cart_budget_paise) if u.cart_budget_paise is not None else u.budget_paise
+
+# All callers that persist or clear a cart policy hold the owning-user lock.
+# Diet has a nested order in policy.diet_allowed: Jain ⊆ veg ⊆ egg ⊆ nonveg.
+_DIET_RANK={"jain":0,"veg":1,"eggetarian":2,"nonveg":3}
+
+def _cart_constraints(db,uid,exclude_allergens=(),diet=None):
+    row=db.get(CartPolicy,uid)
+    try:
+        allergens=sorted({canonical_allergen(x) for x in [*(row.allergens if row else []),*(exclude_allergens or [])]})
+    except ValueError as exc:
+        raise CommerceError("INVALID_ALLERGEN","Allergen names must not be empty") from exc
+    diets=[d for d in (row.diet if row else None,diet) if d is not None]
+    return allergens,min(diets,key=_DIET_RANK.__getitem__) if diets else None
+
+def _cart_filters(db,u,filters):
+    result=dict(filters)
+    result["exclude_allergens"],result["diet"]=_cart_constraints(db,u.id,result.get("exclude_allergens"),result.get("diet"))
+    cap=as_rupees(_effective_budget(u))
+    result["max_price"]=min(cap,result["max_price"]) if result.get("max_price") is not None else cap
+    return result
+
+def _save_cart_policy(db,uid,allergens,diet):
+    row=db.get(CartPolicy,uid)
+    if row is None:
+        if not allergens and diet is None:
+            return False
+        db.add(CartPolicy(user_id=uid,allergens=allergens,diet=diet))
+        return True
+    if row.allergens==allergens and row.diet==diet:
+        return False
+    row.allergens=allergens
+    row.diet=diet
+    return True
+
+def _clear_cart_policy(db,uid):
+    row=db.get(CartPolicy,uid)
+    if row is not None:
+        db.delete(row)
 
 def _snapshot(db,u):
     cat=get_catalog()
@@ -155,7 +205,8 @@ def _edit_cart(db,u,dish_id,quantity=1,action="add",replace_dish_id=None,budget=
     active_budget=_effective_budget(u)
     if requested is not None:
         active_budget=min(active_budget,requested)
-    _validate(u,quantities,active_budget,exclude_allergens or [],diet)
+    allergens,strict_diet=_cart_constraints(db,uid,exclude_allergens,diet)
+    _validate(u,quantities,active_budget,allergens,strict_diet)
     for k,row in rows.items():
         if k not in quantities:
             db.delete(row)
@@ -164,9 +215,12 @@ def _edit_cart(db,u,dish_id,quantity=1,action="add",replace_dish_id=None,budget=
     for k,qty in quantities.items():
         if k not in rows:
             db.add(CartItem(user_id=uid,dish_id=k,quantity=qty))
-    if quantities and requested is not None:
-        u.cart_budget_paise=active_budget
-    elif not quantities:
+    if quantities:
+        _save_cart_policy(db,uid,allergens,strict_diet)
+        if requested is not None:
+            u.cart_budget_paise=active_budget
+    else:
+        _clear_cart_policy(db,uid)
         u.cart_budget_paise=None
     u.cart_revision+=1
     db.flush()
@@ -226,7 +280,7 @@ def group_search(token,query=""):
         remaining=cart["budget"]-cart["total"]
         if remaining<=0:
             return {"restaurants":[]}
-        return {"restaurants":get_catalog().search(u,query=query,max_price=remaining,limit=15)}
+        return {"restaurants":get_catalog().search(u,**_cart_filters(db,u,{"query":query,"max_price":remaining,"limit":15}))}
 
 def group_add(token,dish_id,quantity=1):
     if not 1<=quantity<=10:
@@ -262,13 +316,26 @@ def preview_order(uid:str,high_value_ack:bool=False,previous_confirmation_id:str
         cap=_effective_budget(u)
         if budget is not None:
             cap=min(cap,int(Decimal(str(budget))*100))
-        _validate(u,{i["dish_id"]:i["quantity"] for i in cart["items"]},cap,exclude_allergens or [],diet)
+        allergens,strict_diet=_cart_constraints(db,uid,exclude_allergens,diet)
+        _validate(u,{i["dish_id"]:i["quantity"] for i in cart["items"]},cap,allergens,strict_diet)
         high=cart["total_paise"]>int(HIGH_VALUE_LIMIT*100)
         if high and high_value_ack:
             if previous_confirmation_id is None:
                 raise CommerceError("SECOND_CONFIRMATION_REQUIRED","Provide the previous high-value preview confirmation")
             previous=_validate_confirmation(db,u,cart,previous_confirmation_id)
+            if previous.high_value_ack:
+                raise CommerceError("INVALID_CONFIRMATION","Use the first high-value preview")
             previous.used=True
+        # A successful preview can tighten the policy as well. Invalidate older
+        # approvals when it changes, even if the item list is unchanged.
+        changed=_save_cart_policy(db,uid,allergens,strict_diet)
+        if cap<_effective_budget(u):
+            u.cart_budget_paise=cap
+            changed=True
+        if changed:
+            u.cart_revision+=1
+            db.flush()
+            cart=_snapshot(db,u)
         token=secrets.token_urlsafe(32)
         expires=time.time()+CONFIRMATION_TTL_SECONDS
         db.add(Confirmation(digest=digest(token),user_id=uid,revision=u.cart_revision,
@@ -287,7 +354,8 @@ def place_order(uid:str,confirmation_id:str):
             raise CommerceError("EMPTY_CART","Cart is empty")
         if cart["total_paise"]>int(HIGH_VALUE_LIMIT*100) and not conf.high_value_ack:
             raise CommerceError("SECOND_CONFIRMATION_REQUIRED","An additional high-value confirmation is required")
-        _validate(u,{i["dish_id"]:i["quantity"] for i in cart["items"]},_effective_budget(u))
+        allergens,strict_diet=_cart_constraints(db,uid)
+        _validate(u,{i["dish_id"]:i["quantity"] for i in cart["items"]},_effective_budget(u),allergens,strict_diet)
         order=Order(id=str(uuid.uuid4()),user_id=uid,status="PLACED",total_paise=cart["total_paise"],
                     restaurant_ids=sorted({i["restaurant_id"] for i in cart["items"]}),
                     eta_minutes=cart["eta_minutes"],created_at=time.time())
@@ -300,6 +368,7 @@ def place_order(uid:str,confirmation_id:str):
             db.delete(row)
         conf.used=True
         _revoke_group(db,uid)
+        _clear_cart_policy(db,uid)
         u.cart_revision+=1
         u.cart_budget_paise=None
         return {"order_id":order.id,"status":order.status,"total":cart["total"],

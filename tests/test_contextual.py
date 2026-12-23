@@ -59,3 +59,74 @@ def test_hinglish_guardrail_parsing():
     assert filters["exclude_allergens"]==["peanut"]
     filters,_=parse_filters("suggest a veg meal, no nuts",{"budget":500})
     assert filters["exclude_allergens"]==["nuts"]
+
+def test_eta_is_not_a_money_amount_and_decimal_budget_is_preserved():
+    from twiggy.agent import parse_filters,explicit_budget_amount
+    filters,budget=parse_filters("Order spicy food within 30 minutes, under ₹299.50, no peanuts",{"budget":500})
+    assert budget==299.50 and filters["max_eta_minutes"]==30
+    assert filters["exclude_allergens"]==["peanut"]
+    filters,budget=parse_filters("Show vegetarian options within 25 mins",{"budget":500})
+    assert budget==500 and filters["max_eta_minutes"]==25
+    assert explicit_budget_amount("within 25 minutes")==None
+    assert explicit_budget_amount("under INR 2,000, please")==2000
+    assert explicit_budget_amount("under ₹300, ideally less than 250")==250
+    filters,budget=parse_filters("Find paneer rated above 4.5, no fish or tree nuts",{"budget":500})
+    assert filters["min_rating"]==4.5 and filters["query"]=="paneer"
+    assert set(filters["exclude_allergens"])=={"fish","tree_nut"}
+
+@pytest.mark.asyncio
+async def test_weather_success_is_coalesced_and_only_coarse_city_coordinates_are_sent(monkeypatch):
+    import asyncio
+    from twiggy import contextual as module
+    # Import the module rather than the agent's identically named function.
+    monkeypatch.setattr(module,"CACHE",{})
+    monkeypatch.setattr(module,"CACHE_LOCKS",{})
+    requests=[]
+    class Reply:
+        def raise_for_status(self): pass
+        def json(self): return {"current":{"temperature_2m":32.1,"weather_code":65}}
+    class Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self,*args): pass
+        async def get(self,url,params):
+            requests.append((url,params))
+            await asyncio.sleep(0.01)
+            return Reply()
+    monkeypatch.setattr(module.httpx,"AsyncClient",lambda **kw:Client())
+    results=await asyncio.gather(*[module.city_weather("Delhi",(28.61234,77.20123)) for _ in range(6)])
+    assert results==[{"temperature":32,"kind":"rainy"}]*6
+    assert len(requests)==1
+    assert requests[0][1]=={"latitude":28.61,"longitude":77.2,"current":"temperature_2m,weather_code"}
+    assert await module.city_weather("delhi",(28.61234,77.20123))==results[0]
+    assert len(requests)==1
+    assert module.weather_kind(3,73)=="cold"
+
+@pytest.mark.asyncio
+async def test_weather_failure_is_cached_and_suggestions_disclose_fallback(monkeypatch):
+    import httpx
+    from twiggy import contextual as module, agent
+    monkeypatch.setattr(module,"CACHE",{})
+    monkeypatch.setattr(module,"CACHE_LOCKS",{})
+    calls=[]
+    class Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self,*args): pass
+        async def get(self,*args,**kwargs):
+            calls.append(1)
+            raise httpx.ConnectTimeout("temporary outage")
+    monkeypatch.setattr(module.httpx,"AsyncClient",lambda **kw:Client())
+    assert await module.city_weather("Delhi",(28.61,77.2)) is None
+    assert await module.city_weather("Delhi",(28.61,77.2)) is None
+    assert len(calls)==1
+    class Catalogue:
+        city_centers={"delhi":(28.61,77.2)}
+    monkeypatch.setattr(agent,"get_catalog",lambda:Catalogue())
+    class Remote:
+        async def call(self,name,args):
+            if name=="view_cart":return {"items":[],"budget":300,"total":0}
+            assert name=="search_restaurants"
+            return {"restaurants":[{"matching_dishes":[dish("m","Idli")]}]}
+    turn=Turn(ChatState(),Remote(),lambda _:None)
+    text=await agent.contextual(turn,"Suggest food for the weather",{"budget":300,"city":"Delhi"},"weather")
+    assert "weather unavailable" in text and "Nothing has been added" in text
+    assert len(turn.state.suggestions)==1 and len(calls)==1
