@@ -47,6 +47,7 @@ A confirmation is an opaque 256-bit random secret whose digest is stored in the 
 erDiagram
   USER ||--o{ AUTH_TOKEN : owns
   USER ||--o{ GROUP_INVITE : creates
+  USER ||--o| CART_POLICY : constrains
   USER ||--o{ CART_ITEM : owns
   USER ||--o{ CONFIRMATION : requests
   USER ||--o{ ORDER : owns
@@ -60,28 +61,29 @@ erDiagram
 | User | UUID; unique optional email; salted scrypt password hash; city, address, optional coordinates, diet/allergens, budget in paise, cart revision and optional stricter cart cap |
 | AuthToken | SHA-256 digest, owner foreign key, expiration; generated per login/test profile |
 | GroupInvite | SHA-256 digest of 256-bit random capability, owner FK, two-hour expiry; revoked on rotation, profile mutation, owner checkout or explicit revoke |
+| CartPolicy | Owner FK as primary key; optional stricter diet and canonical allergen set; a new table created by SQLAlchemy at startup, no destructive migration |
 | CartItem | Composite owner+dish ID key, quantity; price sourced from immutable catalogue |
 | Confirmation | Token digest, owner, revision, quote hash, total in paise, expiry, used and high-value approval |
 | Order | UUID, owner, status, total and ETA snapshot, creation and cancellation times |
 | OrderItem | Order FK, dish ID/name snapshot, quantity and unit price |
 | Catalogue | 120 restaurants and 3,000 dishes in immutable structured memory, loaded from the official dataset |
 
-Profile editing is an explicit authenticated REST action, not an MCP tool available to the planner. It clears the current cart and invalidates prior previews. Historical preferences are derived from the current user's non-cancelled orders.
+Profile editing is an explicit authenticated REST action, not an MCP tool available to the planner. It clears the current cart and invalidates prior previews. Historical preferences are derived from the current user's non-cancelled orders, ranked by quantity and recency, then filtered for current city, availability, diet, allergens and price before suggesting the top three.
 
 ## Guardrails
 
 * **Identity:** bearer token resolves to exactly one user. All cart and order queries use the resolved owner; assistants never provide an authorization user ID.
-* **Diet and allergies:** normalize synonyms, apply the profile and any stricter requested constraints. Reject missing/unknown relevant metadata, forbidden diet, allergens, and closed restaurants at mutation and checkout.
+* **Diet and allergies:** normalize synonyms, apply the profile and any stricter requested constraints. Reject missing/unknown relevant metadata, forbidden diet, allergens, and closed restaurants at mutation and checkout. Successful add/preview persists accumulated stricter rules on the cart under the user lock, so a later guest or external client cannot weaken them. Clearing the cart, placing an order, or changing the profile clears only the cart-specific rules. Tightened previews invalidate older quote revisions.
 * **Budget:** use integer paise and authoritative prices. Extra requested budgets tighten the stored cap. A group request that exceeds the stored budget produces a quote/review rather than a silent budget increase.
 * **Prompt injection:** untrusted restaurant descriptions are deliberately omitted at ingestion. The model sees bounded structured fields only, never confirmation tokens, raw descriptions or stored delivery addresses. Unknown IDs are rejected and actual tool outputs are authoritative.
-* **Agent:** model can propose reads/cart changes but its tool list does not include checkout/preview. The deterministic orchestration manages confirmation. Tool result and message events are streamed via SSE.
+* **Agent:** model can propose reads/cart changes but its tool list does not include checkout/preview. The deterministic orchestration manages confirmation. The model must discover new dish IDs through authenticated search/menu results in the current turn and inspect existing cart IDs before deleting or replacing. Explicit parsed query/ETA/spice/rating filters constrain the model's search; empty exact searches fall back to deterministic consent-first alternatives. Numeric price parsing is separate from delivery-time parsing. Tool result and message events are streamed via SSE.
 * **Concurrency:** row-level locking + transaction boundaries prevent two concurrent placements with the same confirmation. Cancel/track check owner and advance permitted states only.
 
 ## Shared group carts and contextual suggestions
 
 The owner issues one active invite; token possession authorizes only safe guest search, cart view and add. The token is placed in the browser URL fragment and sent in the dedicated `X-Group-Invite` header. It is never an account bearer credential. An invite does not return private profile data or order IDs. Host-side creation/revocation, guest cart mutation, profile update and owner checkout acquire the same owning-user row lock. Guest edits call the shared internal cart mutation operation, so authoritative diet, allergies, availability, quantity, accumulated budget and revision validation cannot be bypassed; placed orders revoke invites and any cart edit invalidates prior previews. Only the host can preview/confirm/place; guests cannot remove existing items. The owner should share links only with trusted friends, and the guest cart is intentionally shared. Host cart refresh is manual to keep free-tier database requests bounded.
 
-Contextual recommendations call the authenticated MCP view_cart and search_restaurants tools and rank returned safe candidates by cuisine/name, Indian Standard Time meal period and optional weather. Only the coarse catalogue city centroid is used for Open-Meteo. Successful weather responses are cached in-process for 15 minutes and transient failures for 3 minutes. A failed weather request discloses the fallback to time-only suggestions. Recommendations create pending choices, not cart mutations; selection creates a fresh preview and explicit checkout approval remains separate. Offline Hindi/Hinglish parsing maps common terms to hard filters; browser speech is opt-in, and unsupported speech APIs fall back to text.
+Contextual recommendations call the authenticated MCP view_cart and search_restaurants tools and rank returned safe candidates by cuisine/name, Indian Standard Time meal period and optional weather. Only the coarse catalogue city centroid is used for Open-Meteo. Successful weather responses are cached in-process for 15 minutes and transient failures for 3 minutes. A per-city async lock coalesces concurrent requests, keeping network usage bounded. A failed weather request discloses the fallback to time-only suggestions. Recommendations create pending choices, not cart mutations; selection creates a fresh preview and explicit checkout approval remains separate. Offline Hindi/Hinglish parsing maps common terms to hard filters; browser speech is opt-in, and unsupported speech APIs fall back to text.
 
 ## ETA and order simulator
 
@@ -100,4 +102,4 @@ The authoritative dataset is_open flag decides whether a restaurant accepts orde
 
 ## Reproducible quality
 
-CI tests policies, real seed filtering, per-user ownership, quote validity/expiry, double approval, race conditions, PostgreSQL integration, MCP discovery and tool calls, real-agent HTTP and provider orchestration (mocked, no LLM cost). A separate Chromium workflow exercises the responsive UI and produces screenshots. The official intent runner checks the given expected outcomes and reports incomplete tasks and constraints separately. Separate tests exercise five unavailable exact requests, showing that safe alternatives require a separate selection before checkout or that infeasible desserts are refused. This supplemental recovery score does not overwrite the strict fixture score.
+CI tests policies, real seed filtering, per-user ownership, quote validity/expiry, double approval, race conditions, PostgreSQL integration, MCP discovery and tool calls, real-agent HTTP and provider orchestration (mocked, no LLM cost). A separate Chromium workflow exercises the responsive UI and produces screenshots. A lightweight public verification workflow exercises all eight MCP tools without invoking a model; its browser job is opt-in. The official intent runner checks the given expected outcomes and reports incomplete tasks and constraints separately. Separate tests exercise five unavailable exact requests, showing that safe alternatives require a separate selection before checkout or that infeasible desserts are refused. This supplemental recovery score does not overwrite the strict fixture score.
