@@ -8,6 +8,64 @@ BASE=os.getenv("UI_BASE_URL","http://127.0.0.1:8000")
 OUT=Path("screenshots")
 OUT.mkdir(exist_ok=True)
 
+# Mock only the operating system speech service. The real Chromium UI,
+# HTTP server, Genie/MCP calls and checkout state machine are exercised.
+VOICE_MOCK = """() => {
+    window.lastVoice = null;
+    window.spoken = [];
+    window.SpeechRecognition = class {
+        start() { window.lastVoice = this; }
+        abort() { this.onend?.(); }
+    };
+    Object.defineProperty(window, "speechSynthesis", {configurable:true, value:{
+        speak: utterance => window.spoken.push({text:utterance.text,lang:utterance.lang}),
+        cancel: () => {}
+    }});
+    window.SpeechSynthesisUtterance = class {
+        constructor(text) { this.text=text; }
+    };
+}"""
+
+async def check_voice(browser,issues):
+    voice=await browser.new_page(viewport={"width":1280,"height":900})
+    voice.on("pageerror",lambda err:issues.append(str(err)))
+    await voice.add_init_script(script=f"({VOICE_MOCK})();")
+    await voice.goto(BASE)
+    await voice.get_by_role("button",name="Start ordering").click()
+    await expect(voice.locator("#authOverlay")).to_be_hidden()
+    await voice.get_by_label("Voice language").select_option("hi-IN")
+    await voice.get_by_label("Read replies aloud").check()
+    await voice.get_by_role("button",name="Speak a message").click()
+    await expect(voice.locator("#voice")).to_have_attribute("aria-pressed","true")
+    assert await voice.evaluate("window.lastVoice.lang")== "hi-IN"
+    await voice.get_by_role("button",name="Stop voice input").click()
+    await expect(voice.locator("#voice")).to_have_attribute("aria-pressed","false")
+    await voice.get_by_role("button",name="Speak a message").click()
+    await voice.evaluate("window.lastVoice.onerror({error:'not-allowed'})")
+    await expect(voice.locator("#voiceStatus")).to_contain_text("denied")
+    await expect(voice.locator("#voice")).to_have_attribute("aria-pressed","false")
+    await voice.get_by_role("button",name="Speak a message").click()
+    transcript="Mujhe teekha veg khana chahiye 300 ke andar, bina moongphali"
+    await voice.evaluate("""text => {
+        const result=[{transcript:text}]; result.isFinal=true;
+        window.lastVoice.onresult({results:[result]});
+        window.lastVoice.onend();
+    }""",transcript)
+    await expect(voice.get_by_role("textbox",name="Message Genie")).to_have_value(transcript)
+    await expect(voice.locator("#voiceStatus")).to_contain_text("Review it")
+    await expect(voice.locator("#cartItems")).to_contain_text("basket is empty")
+    await expect(voice.locator("#confirmBlock")).to_be_hidden()
+    await voice.get_by_role("button",name="Send").click()
+    await expect(voice.locator("#confirmBlock")).to_be_visible(timeout=30000)
+    await expect(voice.locator("#messages")).to_contain_text("Reply yes")
+    assert await voice.evaluate("window.spoken.at(-1).lang")=="hi-IN"
+    await expect(voice.locator("#tracking")).to_be_hidden()
+    await voice.get_by_role("button",name="Not now",exact=True).click()
+    await expect(voice.locator("#messages")).to_contain_text("No order was placed")
+    await expect(voice.locator("#tracking")).to_be_hidden()
+    await voice.screenshot(path=OUT/"voice-transcript.png",full_page=True)
+    await voice.close()
+
 async def main():
     async with async_playwright() as p:
         browser=await p.chromium.launch(headless=True)
@@ -63,6 +121,7 @@ async def main():
         await expect(guest.locator("#guestStatus")).to_contain_text("invalid or expired")
         await page.screenshot(path=OUT/"group-host.png",full_page=True)
         await guest.close()
+        await check_voice(browser,issues)
         assert not issues,issues
         mobile=await browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
         await mobile.goto(BASE)
@@ -71,7 +130,7 @@ async def main():
         assert await mobile.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         await mobile.screenshot(path=OUT/"mobile.png",full_page=True)
         await browser.close()
-        print("Desktop and mobile browser smoke checks passed")
+        print("Desktop, mobile, host/guest group and mocked speech/Hinglish browser smoke checks passed")
 
 if __name__=="__main__":
     asyncio.run(main())

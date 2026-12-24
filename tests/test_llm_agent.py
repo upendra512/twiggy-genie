@@ -134,3 +134,131 @@ async def test_model_cannot_use_unseen_dish_or_relax_exact_search(monkeypatch,pr
     assert not any(n=="add_to_cart" for n,_ in remote.calls)
     assert turn.state.pending is None and not turn.mutated
     assert "couldn't find" in answer.casefold()
+
+@pytest.mark.asyncio
+async def test_order_lifecycle_never_guesses_explicit_id_or_cancels_on_questions(profile):
+    first="00000000-0000-4000-8000-000000000001"
+    second="00000000-0000-4000-8000-000000000002"
+
+    class Orders(Remote):
+        async def call(self,name,args):
+            self.calls.append((name,args))
+            return {"order_id":args["order_id"],"status":"CANCELLED" if name=="cancel_order" else "PREPARING"}
+
+    remote=Orders()
+    state=agent.ChatState(last_order=first,pending="preview")
+    turn=agent.Turn(state,remote,lambda _:None)
+    for text in ("Don't cancel my order","Can I cancel my order?","How do I cancel my order?","Cancel my checkout"):
+        await agent.offline(turn,text,profile)
+    assert remote.calls==[]
+    assert state.pending is None
+    await agent.offline(turn,"track order "+second,profile)
+    assert remote.calls==[("track_order",{"order_id":second})]
+    await agent.offline(turn,"cancel order "+first+" or "+second,profile)
+    assert len(remote.calls)==1
+    assert state.order_lookup=="cancel"
+    await agent.offline(turn,second,profile)
+    assert remote.calls[-1]==("cancel_order",{"order_id":second})
+    assert state.order_lookup is None
+    assert "cancel_order" not in agent.MODEL_TOOLS
+
+@pytest.mark.asyncio
+async def test_dish_identity_not_satisfied_by_restaurant_metadata(profile):
+    class Ambiguous(Remote):
+        async def call(self,name,args):
+            self.calls.append((name,args))
+            if name=="view_cart":
+                return {"items":[],"total":0,"budget":500,"eta_minutes":0}
+            if name=="search_restaurants":
+                return {"restaurants":[{"restaurant_id":"r1","name":"Chicken Biryani Cafe","cuisine":"Biryani","rating":4.5,
+                    "matching_dishes":[{"id":"roll","dish_id":"roll","name":"Chicken Roll","price":200,"rating":4.5,"eta_minutes":25}]}]}
+            raise AssertionError("No substitute may be added without approval")
+    remote=Ambiguous()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    response=await agent.offline(turn,"Order chicken biryani",profile)
+    assert "alternative" in response and "not added" in response
+    assert len(turn.state.suggestions)==1
+    assert turn.state.suggestions[0]["dish_id"]=="roll"
+    assert all(name!="add_to_cart" for name,_ in remote.calls)
+
+def test_explicit_dish_and_source_are_independent_filters(profile):
+    filters,_=agent.parse_filters("Order paneer from Spice House 7 under ₹500",profile)
+    identity=agent.identity_search("Order paneer from Spice House 7 under ₹500",profile,filters)
+    assert identity==("spice house 7","paneer")
+    assert filters["query"]=="paneer"
+    assert agent.eligible_identity({"name":"Spice House 7","cuisine":"North Indian"},{"name":"Paneer Tikka"},identity)
+    assert not agent.eligible_identity({"name":"Spice House 70","cuisine":"North Indian"},{"name":"Paneer Tikka"},identity)
+    assert not agent.eligible_identity({"name":"Spice House 7","cuisine":"North Indian"},{"name":"Dal Fry"},identity)
+    assert agent.name_matches("Vegetable Dosas","dosa")
+    assert not agent.name_matches("Chicken Rolls","chicken biryani")
+
+@pytest.mark.asyncio
+async def test_model_metadata_candidate_is_not_addable(monkeypatch,profile):
+    provider=FakeProvider([
+        {"tool_calls":[{"id":"1","type":"function","function":{"name":"search_restaurants","arguments":"{}"}}]},
+        {"tool_calls":[{"id":"2","type":"function","function":{"name":"add_to_cart","arguments":json.dumps({"dish_id":"roll"})}}]},
+        {"content":"I'll add the roll instead."}
+    ])
+    for key in agent.LLM_ENV:
+        monkeypatch.setenv(key,"test")
+    monkeypatch.setattr(agent.httpx,"AsyncClient",lambda **kwargs:provider)
+    class MetadataOnly(Remote):
+        async def call(self,name,args):
+            self.calls.append((name,args))
+            if name=="view_cart":
+                return {"items":[],"total":0,"budget":500,"eta_minutes":0}
+            if name=="search_restaurants":
+                return {"restaurants":[{"restaurant_id":"r1","name":"Biryani Cafe","cuisine":"Biryani","rating":4.5,
+                    "matching_dishes":[{"id":"roll","dish_id":"roll","name":"Paneer Roll","price":200,"rating":4.5,"eta_minutes":25}]}]}
+            raise AssertionError("Metadata-only candidate cannot be added")
+    remote=MetadataOnly()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    answer=await agent.llm(turn,"Order a paneer biryani",profile)
+    assert "alternative" in answer
+    assert not turn.mutated and turn.state.pending is None
+    assert "roll" not in provider.sent[1]["messages"][-1]["content"]
+
+@pytest.mark.asyncio
+async def test_quantity_edits_and_named_removal_require_correct_cart_target(profile):
+    remote=Remote()
+    state=agent.ChatState()
+    turn=agent.Turn(state,remote,lambda _:None)
+    await agent.offline(turn,"Make it one",profile)
+    assert remote.calls[1]==("add_to_cart",{"dish_id":"d1","quantity":1,"action":"set"})
+    remote.calls.clear()
+    response=await agent.offline(turn,"Make it 51",profile)
+    assert "between 1 and 50" in response
+    assert [name for name,_ in remote.calls]==["view_cart"]
+    remote.calls.clear()
+    response=await agent.offline(turn,"Remove paneer",profile)
+    assert "name an item" in response
+    assert [name for name,_ in remote.calls]==["view_cart"]
+
+@pytest.mark.asyncio
+async def test_run_turn_routes_order_lifecycle_outside_model(monkeypatch,profile):
+    from contextlib import asynccontextmanager
+    oid="00000000-0000-4000-8000-000000000001"
+    class Orders(Remote):
+        async def call(self,name,args):
+            self.calls.append((name,args))
+            return {"order_id":args["order_id"],"status":"PREPARING"}
+    remote=Orders()
+    @asynccontextmanager
+    async def fake_connect(*args):
+        yield remote
+    monkeypatch.setattr(agent,"connect",fake_connect)
+    monkeypatch.setattr(agent,"STATES",{})
+    for name in agent.LLM_ENV:
+        monkeypatch.setenv(name,"test")
+    async def fail_model(*args):
+        raise AssertionError("Order lifecycle requests must never reach the provider")
+    monkeypatch.setattr(agent,"llm",fail_model)
+    events=[]
+    await agent.run_turn("test-user","token","Where is my order?",profile,events.append)
+    assert not remote.calls
+    assert agent.state_for("test-user").order_lookup=="track"
+    await agent.run_turn("test-user","token",oid,profile,events.append)
+    assert remote.calls==[("track_order",{"order_id":oid})]
+    assert events[-1]["provider_requests"]==0
+    await agent.run_turn("test-user","token","Don't cancel order "+oid,profile,events.append)
+    assert len(remote.calls)==1

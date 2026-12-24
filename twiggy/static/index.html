@@ -15,7 +15,7 @@
 <main class="layout">
   <section class="chat panel">
     <div class="chat-header"><div><span class="eyebrow">YOUR FOOD ASSISTANT</span><h1>What are you craving?</h1><p>Tell Genie what you need. Your preferences are always checked before checkout.</p></div><div class="badge">MCP powered</div></div>
-    <div id="messages" class="messages" aria-live="polite">
+    <div id="messages" class="messages" role="log" aria-label="Conversation" aria-live="polite">
       <div class="message assistant"><div class="avatar">✳</div><div class="bubble">Hi! I'm Genie. Ask for something spicy, a quick vegetarian meal, or your favourite cuisine. I'll find real menu options and show you the cart before ordering.</div></div>
       <div class="suggestions" id="suggestions">
         <button data-prompt="Order something spicy under ₹300, no peanuts">Spicy under ₹300</button>
@@ -27,7 +27,8 @@
     </div>
     <div id="trace" class="trace hidden"><div class="trace-title">Tool activity <span id="toolCount">0 calls</span></div><div id="toolList"></div></div>
     <form id="composer" class="composer">
-      <div class="input-row"><button type="button" id="voice" class="icon-button" aria-label="Speak a message" title="Voice input">🎙</button><textarea id="input" placeholder="Ask Genie to order something…" rows="1" maxlength="2000" required></textarea><button type="submit" class="primary send" id="send">Send <span aria-hidden="true">↑</span></button></div>
+      <div class="input-row"><button type="button" id="voice" class="icon-button" aria-label="Speak a message" aria-pressed="false" aria-describedby="voiceStatus" title="Voice input">🎙</button><textarea id="input" aria-label="Message Genie" placeholder="Ask Genie to order something…" rows="1" maxlength="2000" required></textarea><button type="submit" class="primary send" id="send">Send <span aria-hidden="true">↑</span></button></div>
+      <p id="voiceStatus" class="small" role="status" aria-live="polite"></p>
       <div class="composer-foot"><label><input type="checkbox" id="speak"> Read replies aloud</label><label>Voice <select id="voiceLang" aria-label="Voice language"><option value="en-IN">English / Hinglish</option><option value="hi-IN">Hindi</option></select></label><span>Orders are simulated. No payments.</span></div>
     </form>
   </section>
@@ -45,7 +46,7 @@
     <section class="panel profile"><span class="eyebrow">YOUR PROFILE</span><div class="section-top"><h2>Preferences</h2><button id="editProfile" class="quiet">Edit</button></div><div id="profileInfo" class="small">Sign in to set your preferences.</div></section>
   </aside>
 </main>
-<div id="authOverlay" class="overlay">
+<div id="authOverlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="authTitle" aria-describedby="authSubtitle">
   <div class="auth-card">
     <span class="mark">✳</span>
     <h2 id="authTitle">Make it your own.</h2><p id="authSubtitle">Genie uses your profile to keep your food choices safe.</p>

@@ -12,6 +12,24 @@ from pathlib import Path
 from typing import Iterable
 from twiggy.policy import DishPolicy, normalize, violations
 
+DESSERT_TERMS=("dessert","gulab jamun","rasmalai","kheer","jalebi","ice cream","kulfi","cake","cheesecake","cupcake","brownie","halwa","mousse","pudding","sweet","rabri")
+
+def name_matches(name: str, query: str) -> bool:
+    """Match whole tokens, allowing ordinary singular/plural dish names."""
+    words=set(normalize(name).split())
+    for term in normalize(query).split():
+        variants={term,term+"s",term+"es"}
+        if term.endswith("s") and len(term)>3:
+            variants.add(term[:-1])
+        if term.endswith("es") and len(term)>4:
+            variants.add(term[:-2])
+        if not words.intersection(variants):
+            return False
+    return True
+
+def dessert_matches(name: str,cuisine: str) -> bool:
+    return cuisine=="Desserts" or any(name_matches(name,term) for term in DESSERT_TERMS)
+
 def diet_from_dataset(value: str) -> str | None:
     return {
         "veg":"veg","vegetarian":"veg","jain":"jain",
@@ -134,23 +152,21 @@ class Catalog:
         max_price=min(user.budget_paise/100,max_price) if max_price is not None else user.budget_paise/100
         result=[]
         search=normalize(query)
-        dessert_terms=("dessert","gulab jamun","rasmalai","kheer","jalebi","ice cream","kulfi","cake","brownie","halwa","mousse","pudding","sweet","rabri")
         for d in self.menus[restaurant_id]:
             if not self.eligible(d,user,exclude_allergens or [],diet):
                 continue
             if d.price>max_price or d.rating<min_rating or not min_spice_level<=d.spice_level<=max_spice_level:
                 continue
             if search=="dessert":
-                if r.cuisine!="Desserts" and not any(term in normalize(d.name) for term in dessert_terms):
+                if not dessert_matches(d.name,r.cuisine):
                     continue
-            elif search and not any(all(word in field for word in search.split())
-                                    for field in (normalize(d.name),normalize(r.name),normalize(r.cuisine))):
+            elif search and not any(name_matches(field,search) for field in (d.name,r.name,r.cuisine)):
                 continue
             view=self.dish_view(d,user)
             if max_eta_minutes is not None and view["eta_minutes"]>max_eta_minutes:
                 continue
             result.append(view)
-        return sorted(result,key=lambda d:(-d["rating"],d["eta_minutes"],d["price"],d["id"]))
+        return sorted(result,key=lambda d:(bool(search) and search!="dessert" and not name_matches(d["name"],search),-d["rating"],d["eta_minutes"],d["price"],d["id"]))
 
     def search(self,user,*,query: str="",cuisine: str="",city: str | None=None,diet: str | None=None,
                max_price: float | None=None,min_rating: float=0,max_eta_minutes: int | None=None,
