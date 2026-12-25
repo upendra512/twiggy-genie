@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,StreamingRe
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
 from sqlalchemy import text
+from starlette.datastructures import MutableHeaders
 from sqlalchemy.exc import SQLAlchemyError
 from twiggy import commerce,db
 from twiggy.agent import run_turn,state_for
@@ -28,8 +29,35 @@ async def lifespan(app):
 app=FastAPI(title="Twiggy Genie",lifespan=lifespan)
 app.add_middleware(MCPBearerMiddleware)
 
-def authenticate(authorization:Annotated[str|None,Header()]=None):
+class SecurityHeadersMiddleware:
+    """Protect browser documents and stop private API/MCP data being cached."""
+    def __init__(self,app):
+        self.app=app
+
+    async def __call__(self,scope,receive,send):
+        if scope["type"]!="http":
+            await self.app(scope,receive,send)
+            return
+        path=scope["path"]
+        async def protected_send(message):
+            if message["type"]=="http.response.start":
+                headers=MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"]="nosniff"
+                headers["Referrer-Policy"]="no-referrer"
+                if path.startswith("/api/") or path.rstrip("/")=="/mcp" or path=="/group":
+                    headers["Cache-Control"]="no-store"
+                if path in {"/","/group"}:
+                    headers["X-Frame-Options"]="DENY"
+                    headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            await send(message)
+        await self.app(scope,receive,protected_send)
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+def authenticate(request:Request,authorization:Annotated[str|None,Header()]=None):
     try:
+        if len(request.headers.getlist("authorization"))!=1:
+            raise AuthError("Exactly one bearer token required")
         return resolve_token(authorization or "")
     except AuthError as exc:
         raise HTTPException(401,str(exc),headers={"WWW-Authenticate":"Bearer"}) from exc

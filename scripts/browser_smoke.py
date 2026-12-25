@@ -72,7 +72,10 @@ async def main():
         page=await browser.new_page(viewport={"width":1366,"height":900})
         issues=[]
         page.on("pageerror",lambda err:issues.append(str(err)))
-        await page.goto(BASE)
+        response=await page.goto(BASE)
+        assert response.headers["x-frame-options"]=="DENY"
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        assert response.headers["referrer-policy"]=="no-referrer"
         await expect(page.get_by_role("button",name="Start ordering")).to_be_visible()
         await page.locator("#allergens").fill("peanuts")
         await page.get_by_role("button",name="Start ordering").click()
@@ -103,7 +106,9 @@ async def main():
         assert "/group#invite=" in invite
         guest=await browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
         guest.on("pageerror",lambda err:issues.append(str(err)))
-        await guest.goto(invite)
+        response=await guest.goto(invite)
+        assert response.headers["cache-control"]=="no-store"
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
         await expect(guest.locator("#guestStatus")).to_contain_text("Invitation active",timeout=30000)
         await guest.get_by_role("button",name="Add",exact=True).first.click()
         await expect(guest.locator("#guestStatus")).to_contain_text("added",timeout=30000)

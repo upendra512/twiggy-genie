@@ -305,3 +305,59 @@ def test_tightening_preview_invalidates_older_quote_and_survives_restart(identit
     assert commerce.place_order(uid,stricter["confirmation_id"])["status"]=="PLACED"
     with db.session() as session:
         assert session.get(db.CartPolicy,uid) is None
+
+def test_private_http_responses_are_not_cacheable_and_duplicate_bearers_rejected(identities):
+    from fastapi.testclient import TestClient
+    from twiggy.app import app
+    _,_,a,b=identities
+    client=TestClient(app)
+    response=client.get("/api/profile",headers={"Authorization":"Bearer "+a})
+    assert response.status_code==200
+    assert response.headers["cache-control"]=="no-store"
+    assert response.headers["x-content-type-options"]=="nosniff"
+    duplicate=client.get("/api/profile",headers=[("Authorization","Bearer "+a),("Authorization","Bearer "+b)])
+    assert duplicate.status_code==401 and duplicate.headers["cache-control"]=="no-store"
+    unauthorized=client.post("/mcp",json={})
+    assert unauthorized.status_code==401 and unauthorized.headers["cache-control"]=="no-store"
+    for path in ("/","/group"):
+        response=client.get(path)
+        assert response.status_code==200
+        assert response.headers["x-frame-options"]=="DENY"
+        assert "script-src 'self'" in response.headers["content-security-policy"]
+        assert response.headers["referrer-policy"]=="no-referrer"
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+async def test_chat_free_of_allergens_preserves_strict_rules_against_real_catalogue(identities,monkeypatch):
+    from contextlib import asynccontextmanager
+    from twiggy import agent
+    from twiggy.mcp_client import MCPCallError
+    token=create_identity(Profile(diet="nonveg",city="Bengaluru",allergens=[],budget=500))
+    uid=resolve_token("Bearer "+token)
+    available=commerce.search_restaurants(uid,diet="veg",exclude_allergens=["gluten","peanut"],max_price=500,limit=30)["restaurants"]
+    class LocalCommerce:
+        async def call(self,name,args):
+            try:
+                return getattr(commerce,name)(uid,**args)
+            except commerce.CommerceError as exc:
+                raise MCPCallError(str(exc)) from exc
+    @asynccontextmanager
+    async def connection(*args):
+        yield LocalCommerce()
+    monkeypatch.setattr(agent,"connect",connection)
+    monkeypatch.setattr(agent,"STATES",{})
+    for name in agent.LLM_ENV:
+        monkeypatch.delenv(name,raising=False)
+    events=[]
+    await agent.run_turn(uid,"Bearer "+token,"Order gluten-free vegetarian food without peanuts under ₹500",commerce.profile_view(uid),events.append)
+    assert not any(e.get("name")=="place_order" for e in events)
+    cart=commerce.view_cart(uid)
+    if available:
+        assert cart["items"] and cart["total"]<=500
+        assert all(i["veg_type"] in {"veg","jain"} and i["allergens"] is not None
+                   and not allergen_matches(["gluten","peanut"],i["allergens"]) for i in cart["items"])
+        assert agent.state_for(uid).pending
+        await agent.run_turn(uid,"Bearer "+token,"yes",commerce.profile_view(uid),events.append)
+        assert any(e.get("type")=="order" and e["order"]["status"]=="PLACED" for e in events)
+    else:
+        assert not cart["items"] and agent.state_for(uid).pending is None

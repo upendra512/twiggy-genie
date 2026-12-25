@@ -130,3 +130,25 @@ async def test_weather_failure_is_cached_and_suggestions_disclose_fallback(monke
     text=await agent.contextual(turn,"Suggest food for the weather",{"budget":300,"city":"Delhi"},"weather")
     assert "weather unavailable" in text and "Nothing has been added" in text
     assert len(turn.state.suggestions)==1 and len(calls)==1
+
+@pytest.mark.parametrize("utterance,expected,query",[
+    ("Order gluten-free dosa without peanuts",{"gluten","peanut"},"dosa"),
+    ("Fish curry, no peanuts",{"peanut"},"fish curry"),
+    ("I'm allergic to cashews and shellfish, order paneer",{"tree_nut","shellfish"},"paneer"),
+    ("Order egg-free dosa, avoid whey or sesame",{"egg","dairy","sesame"},"dosa"),
+    ("Mujhe paneer chahiye, peanut nahi",{"peanut"},"paneer"),
+])
+def test_local_allergy_clauses_and_exact_dish_identity(utterance,expected,query):
+    from twiggy.agent import parse_filters
+    filters,_=parse_filters(utterance,{"budget":500})
+    assert set(filters["exclude_allergens"])==expected
+    assert filters["query"]==query
+
+def test_quantity_and_budget_phrasing():
+    from twiggy.agent import requested_quantity,explicit_budget_amount,invalid_budget
+    assert requested_quantity("3 momos under 500")==3
+    assert requested_quantity("order chicken biryani for two")==2
+    assert requested_quantity("food for 30 minutes") is None
+    assert explicit_budget_amount("no more than 275")==275
+    assert invalid_budget("order dosa under ₹0")
+    assert invalid_budget("order dosa under ₹-50")

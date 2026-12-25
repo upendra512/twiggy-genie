@@ -39,6 +39,10 @@ class FakeProvider:
         self.sent.append(kwargs["json"])
         return Reply(next(self.messages))
 
+@pytest.fixture(autouse=True)
+def isolated_provider_gate(monkeypatch):
+    monkeypatch.setattr(agent,"PROVIDER_GATE",agent.ProviderGate())
+
 @pytest.fixture
 def profile():
     return {"city":"Bengaluru","diet":"veg","allergens":["peanut"],"budget":500,
@@ -262,3 +266,109 @@ async def test_run_turn_routes_order_lifecycle_outside_model(monkeypatch,profile
     assert events[-1]["provider_requests"]==0
     await agent.run_turn("test-user","token","Don't cancel order "+oid,profile,events.append)
     assert len(remote.calls)==1
+
+def provider_call(name,args,call_id="call"):
+    return {"id":call_id,"type":"function","function":{"name":name,"arguments":json.dumps(args)}}
+
+def configure_provider(monkeypatch,messages):
+    provider=FakeProvider(messages)
+    for key in agent.LLM_ENV:
+        monkeypatch.setenv(key,"test")
+    monkeypatch.setattr(agent.httpx,"AsyncClient",lambda **kwargs:provider)
+    return provider
+
+@pytest.mark.asyncio
+async def test_model_cannot_add_wrong_quantity_and_fallback_keeps_requested_count(monkeypatch,profile):
+    configure_provider(monkeypatch,[
+        {"tool_calls":[provider_call("search_restaurants",{})]},
+        {"tool_calls":[provider_call("add_to_cart",{"dish_id":"d1","quantity":5})]},
+        {"content":"Ready."},
+    ])
+    class EmptyCart(Remote):
+        async def call(self,name,args):
+            if name=="view_cart":
+                self.calls.append((name,args))
+                return {"items":[],"budget":500,"total":0,"eta_minutes":0}
+            return await super().call(name,args)
+    remote=EmptyCart()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    answer=await agent.llm(turn,"Order two paneer dishes",profile)
+    edits=[args for name,args in remote.calls if name=="add_to_cart"]
+    assert len(edits)==1 and edits[0]["quantity"]==2
+    assert turn.mode=="llm_safe_fallback"
+    assert "Reply yes" in answer
+
+@pytest.mark.asyncio
+async def test_model_cannot_make_second_mutation_or_remove_unrequested_item(monkeypatch,profile):
+    configure_provider(monkeypatch,[
+        {"tool_calls":[provider_call("view_cart",{}, "cart"),provider_call("search_restaurants",{},"search")]},
+        {"tool_calls":[provider_call("add_to_cart",{"dish_id":"d1","action":"remove","quantity":0},"remove"),
+                       provider_call("add_to_cart",{"dish_id":"d1"},"add"),
+                       provider_call("add_to_cart",{"dish_id":"d1"},"double")]},
+        {"content":"Ready."},
+    ])
+    remote=Remote()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    answer=await agent.llm(turn,"Order paneer",profile)
+    edits=[args for name,args in remote.calls if name=="add_to_cart"]
+    assert edits==[{"dish_id":"d1"}]
+    assert turn.state.pending is not None and "Reply yes" in answer
+
+@pytest.mark.asyncio
+async def test_read_only_and_negated_requests_never_edit_cart(monkeypatch,profile):
+    remote=Remote()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    for text in ("Do you have paneer?","What is the price of paneer?","Don't add paneer","Never remove paneer"):
+        await agent.offline(turn,text,profile)
+    assert not any(name in {"add_to_cart","preview_order","place_order"} for name,_ in remote.calls)
+    assert turn.state.pending is None
+    assert agent.mutation_negated("do not make it two")
+
+@pytest.mark.asyncio
+async def test_named_swap_preserves_quantity_and_rejects_mismatched_target(profile):
+    class Cart(Remote):
+        async def call(self,name,args):
+            if name=="view_cart":
+                self.calls.append((name,args))
+                return {"items":[{"dish_id":"old","name":"Masala Dosa","quantity":2,"subtotal":200},
+                                 {"dish_id":"other","name":"Dal","quantity":1,"subtotal":50}],
+                        "total":250,"budget":500,"eta_minutes":25}
+            return await super().call(name,args)
+    remote=Cart()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    answer=await agent.offline(turn,"Replace biryani with paneer",profile)
+    assert "Which cart item" in answer and not turn.mutated
+    await agent.offline(turn,"Replace dosa with paneer",profile)
+    edits=[args for name,args in remote.calls if name=="add_to_cart"]
+    assert len(edits)==1
+    assert edits[0]["replace_dish_id"]=="old" and edits[0]["quantity"]==2
+
+@pytest.mark.asyncio
+async def test_fresh_less_spicy_request_is_not_a_swap(profile):
+    remote=Remote()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    await agent.offline(turn,"Order something less spicy",profile)
+    edits=[args for name,args in remote.calls if name=="add_to_cart"]
+    assert len(edits)==1 and "replace_dish_id" not in edits[0]
+    assert next(args for name,args in remote.calls if name=="search_restaurants")["max_spice_level"]==2
+
+def test_provider_gate_rolling_caps_and_backoff():
+    gate=agent.ProviderGate(per_minute=2,per_day=3)
+    assert gate.reserve(100) and gate.reserve(101)
+    assert not gate.reserve(102)
+    assert gate.reserve(160)
+    assert not gate.reserve(220)
+    gate.backoff(86501)
+    assert not gate.reserve(86502)
+    assert gate.reserve(86561)
+
+@pytest.mark.asyncio
+async def test_provider_gate_uses_offline_without_network_calls(monkeypatch,profile):
+    provider=configure_provider(monkeypatch,[])
+    monkeypatch.setattr(agent,"PROVIDER_GATE",agent.ProviderGate(per_minute=0))
+    remote=Remote()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    await agent.llm(turn,"Order paneer",profile)
+    assert not provider.sent
+    assert turn.provider_requests==0 and turn.provider_error=="local_provider_request_limit"
+    assert turn.mode=="llm_safe_fallback" and turn.state.pending is not None
