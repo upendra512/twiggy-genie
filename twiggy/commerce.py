@@ -178,13 +178,13 @@ def _validate(u,quantities:dict[str,int],budget:int,exclude_allergens=(),diet=No
 
 def add_to_cart(uid:str,dish_id:str,quantity:int=1,action:str="add",replace_dish_id:str|None=None,
                 budget:float|None=None,exclude_allergens:list[str]|None=None,diet:str|None=None,
-                expected_revision:int|None=None):
+                expected_revision:int|None=None,additional_items:list[dict]|None=None):
     with session(write=True) as db:
         u=require_user(db,uid,True)
-        return _edit_cart(db,u,dish_id,quantity,action,replace_dish_id,budget,exclude_allergens,diet,expected_revision)
+        return _edit_cart(db,u,dish_id,quantity,action,replace_dish_id,budget,exclude_allergens,diet,expected_revision,additional_items)
 
 def _edit_cart(db,u,dish_id,quantity=1,action="add",replace_dish_id=None,budget=None,exclude_allergens=None,diet=None,
-               expected_revision=None):
+               expected_revision=None,additional_items=None):
     # Check under the same write lock as quantity/policy validation.
     if expected_revision is not None and expected_revision!=u.cart_revision:
         raise CommerceError("STALE_CART","Your cart changed since it was reviewed. Review the current cart and try again.")
@@ -206,6 +206,14 @@ def _edit_cart(db,u,dish_id,quantity=1,action="add",replace_dish_id=None,budget=
         quantities.pop(dish_id,None)
     else:
         raise CommerceError("INVALID_ACTION","Use add, set, or remove")
+    if additional_items:
+        if action!="add" or replace_dish_id is not None or len(additional_items)>4:
+            raise CommerceError("INVALID_BATCH","A batch is an addition of at most five items, without replacement")
+        for item in additional_items:
+            did,qty=item["dish_id"],item["quantity"]
+            if type(qty) is not int or not 1<=qty<=50:
+                raise CommerceError("INVALID_QUANTITY","Quantity must be between 1 and 50")
+            quantities[did]=quantities.get(did,0)+qty
     requested=int(Decimal(str(budget))*100) if budget is not None else None
     active_budget=_effective_budget(u)
     if requested is not None:
@@ -348,7 +356,11 @@ def preview_order(uid:str,high_value_ack:bool=False,previous_confirmation_id:str
                             used=False,high_value_ack=not high or high_value_ack))
         return {**cart,"confirmation_id":token,"expires_at":expires,
                 "requires_high_value_confirmation":high and not high_value_ack,
-                "ready_to_place":not high or high_value_ack}
+                "ready_to_place":not high or high_value_ack,
+                "safety_checks":{"diet":min((u.diet,strict_diet or u.diet),key=_DIET_RANK.__getitem__),
+                                 "allergens":sorted({canonical_allergen(x) for x in [*u.allergens,*allergens]}),
+                                 "budget":as_rupees(cap),"revision":cart["revision"],
+                                 "allergen_metadata_only":True}}
 
 def place_order(uid:str,confirmation_id:str):
     with session(write=True) as db:

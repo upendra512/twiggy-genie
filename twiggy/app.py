@@ -16,7 +16,7 @@ from twiggy.agent import run_turn,state_for
 from twiggy.auth import AuthError,Profile,create_identity,login,resolve_token
 from twiggy.catalog import get_catalog
 from twiggy.db import initialize
-from twiggy.mcp_server import MCPBearerMiddleware,mcp
+from twiggy.mcp_server import AdditionalItem,MCPBearerMiddleware,mcp
 from twiggy.policy import normalize
 
 @asynccontextmanager
@@ -189,6 +189,7 @@ class CartEdit(BaseModel):
     exclude_allergens:list[str]|None=None
     diet:Literal["veg","jain","eggetarian","nonveg"]|None=None
     expected_revision:int|None=Field(default=None,ge=0)
+    additional_items:list[AdditionalItem]|None=Field(default=None,max_length=4)
 
 @app.post("/api/cart/items")
 def edit_cart(data:CartEdit,uid:UserID):

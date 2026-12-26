@@ -443,3 +443,69 @@ async def test_old_tab_cannot_approve_or_decline_new_high_value_review(monkeypat
     await agent.run_turn("u","token","yes",profile,events.append,review_id=current)
     assert ("place_order",{"confirmation_id":"second-secret"}) in remote.calls
     assert state.pending is None and state.review_id is None
+
+@pytest.mark.parametrize("text,expected",[
+    ("Order 2 dosa and 1 idli under ₹500",[(2,"dosa"),(1,"idli")]),
+    ("Add two masala dosa plus one paneer tikka without peanuts",[(2,"masala dosa"),(1,"paneer tikka")]),
+    ("Order 2 dosa and 1 idli from a named restaurant",[]),
+    ("Order 51 dosa and 1 idli",[]),
+    ("Order 2 dosa and 0 idli",[]),
+    ("Order 2 dosa and 1 impossible mystery",[]),
+    ("Order 2 dosa without peanuts and almonds",None),
+    ("Order spicy and vegetarian food",None),
+])
+def test_counted_batch_parser(text,expected):
+    assert agent.batch_request(text)==expected
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario",["success","missing","over_budget"])
+async def test_counted_batch_preflights_every_item(profile,scenario):
+    class BatchRemote(Remote):
+        async def call(self,name,args):
+            self.calls.append((name,args))
+            if name=="search_restaurants":
+                if scenario=="missing" and args["query"]=="idli":
+                    return {"restaurants":[]}
+                d={"id":args["query"],"dish_id":args["query"],"name":args["query"],
+                   "price":200 if scenario=="over_budget" else 100,"rating":4.5,"eta_minutes":20}
+                return {"restaurants":[{"name":"Kitchen","cuisine":"South Indian","matching_dishes":[d]}]}
+            cart={"items":[],"total":0,"budget":500,"eta_minutes":0,"revision":7}
+            if name=="add_to_cart":
+                assert args["expected_revision"]==7
+                assert args["dish_id"]=="dosa" and args["quantity"]==2
+                assert args["additional_items"]==[{"dish_id":"idli","quantity":1}]
+                assert args["budget"]==500
+                return {**cart,"revision":8}
+            if name=="preview_order":
+                return {**cart,"revision":8,"confirmation_id":"secret","requires_high_value_confirmation":False,
+                        "safety_checks":{"diet":"veg","allergens":["peanut"],"budget":500,
+                                         "revision":8,"allergen_metadata_only":True}}
+            return cart
+    remote=BatchRemote()
+    events=[]
+    turn=agent.Turn(agent.ChatState(),remote,events.append)
+    response=await agent.offline(turn,"Order 2 dosa and 1 idli under ₹500",profile)
+    names=[n for n,_ in remote.calls]
+    if scenario=="success":
+        assert names==["view_cart","search_restaurants","search_restaurants","add_to_cart","preview_order"]
+        assert turn.state.pending=="secret"
+        receipt=next(e["checks"] for e in events if e["type"]=="safety_receipt")
+        assert receipt["revision"]==8 and "secret" not in str(events)
+    else:
+        assert "add_to_cart" not in names and "preview_order" not in names
+        assert "Nothing has been added" in response and turn.state.pending is None
+
+@pytest.mark.asyncio
+async def test_model_cannot_smuggle_an_extra_batch_item(monkeypatch,profile):
+    provider=FakeProvider([
+        {"tool_calls":[{"id":"s","type":"function","function":{"name":"search_restaurants","arguments":"{}"}}]},
+        {"tool_calls":[{"id":"a","type":"function","function":{"name":"add_to_cart","arguments":json.dumps(
+            {"dish_id":"d1","additional_items":[{"dish_id":"unknown","quantity":1}]})}}]},
+        {"content":"Done"}
+    ])
+    for key in agent.LLM_ENV: monkeypatch.setenv(key,"test")
+    monkeypatch.setattr(agent.httpx,"AsyncClient",lambda **kwargs:provider)
+    remote=Remote()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    await agent.llm(turn,"order paneer",profile)
+    assert all(not args.get("additional_items") for name,args in remote.calls if name=="add_to_cart")

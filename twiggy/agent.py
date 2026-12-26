@@ -151,6 +151,8 @@ class Turn:
         preview=await self.call("preview_order")
         self.state.pending=preview["confirmation_id"]
         self.state.high_value=preview["requires_high_value_confirmation"]
+        if preview.get("safety_checks"):
+            self.emit({"type":"safety_receipt","checks":preview["safety_checks"]})
         return summary(preview)+" "+("This exceeds ₹2,000. Two explicit confirmations are required. Do you want to proceed?" if self.state.high_value else "Shall I place this order? Reply yes to confirm.")
 
     async def accept_suggestion(self,index:int):
@@ -167,6 +169,8 @@ class Turn:
             preview=await self.call("preview_order",{"high_value_ack":True,"previous_confirmation_id":pending})
             self.state.pending=preview["confirmation_id"]
             self.state.high_value=False
+            if preview.get("safety_checks"):
+                self.emit({"type":"safety_receipt","checks":preview["safety_checks"]})
             return summary(preview)+" This is the final high-value confirmation. Reply yes again to place the order."
         result=await self.call("place_order",{"confirmation_id":pending})
         self.state.pending=None
@@ -445,6 +449,71 @@ async def contextual(turn:Turn,text:str,profile:dict,kind:str):
         prefix+=" (current weather unavailable, using local meal time instead)"
     return prefix+": "+"; ".join(f"{i+1}. {d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for i,d in enumerate(selected))+". Which option would you like? Nothing has been added."
 
+_BATCH_COUNT=r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+_BATCH_START=re.compile(r"^(?:please )?(?:order|get|buy|add)\s+"+_BATCH_COUNT+r"\s+")
+_BATCH_SEPARATOR=re.compile(r"\s+(?:and|plus)\s+(?="+_BATCH_COUNT+r"\s+)")
+_BATCH_CONSTRAINT=re.compile(r"\b(?:under|below|within|budget|at most|no more than|with no|without|avoid|allergic to|no peanuts|please)\b")
+
+def batch_request(text):
+    """Recognize an explicit counted order, keeping individual dish names intact.
+
+    Ambiguous source-specific or locally modified requests require clarification.
+    Return None for an ordinary single-item turn.
+    """
+    q=normalize(request_language(text))
+    if not _BATCH_START.match(q) or not _BATCH_SEPARATOR.search(q):
+        return None
+    if re.search(r"\bfrom\b|\bor\b|\b(?:swap|replace|remove|delete)\b",q):
+        return []
+    _,q=allergy_exclusions(q)
+    q=re.sub(r"^(?:please )?(?:order|get|buy|add)\s+","",q)
+    segments=_BATCH_SEPARATOR.split(q)
+    if not 2<=len(segments)<=5:
+        return []
+    result=[]
+    for index,segment in enumerate(segments):
+        if index==len(segments)-1:
+            segment=_BATCH_CONSTRAINT.split(segment,maxsplit=1)[0]
+        m=re.fullmatch(r"("+_BATCH_COUNT+r")\s+(?:(?:plates?|servings?|portions?)\s+(?:of\s+)?)?(.+?)\s*",segment)
+        if not m or not 1<=quantity_value(m.group(1))<=50:
+            return []
+        dish=m.group(2).strip()
+        # Keep compound dish names and avoid interpreting local instructions as names.
+        if not dish or not any(name_matches(dish,w) for w in DISH_WORDS):
+            return []
+        result.append((quantity_value(m.group(1)),dish))
+    return result
+
+async def order_batch(turn,text,profile,requested):
+    if not requested:
+        return "Please specify two to five dish names and their quantities, with one shared budget. Nothing has changed."
+    cart=await turn.call("view_cart")
+    filters,budget=parse_filters(text,profile)
+    budget=min(budget,cart["budget"],turn.state.guard_budget or budget)
+    remaining=budget-cart["total"]
+    if remaining<=0:
+        return "Your cart has no remaining budget. Nothing has changed."
+    for key in ("query","cuisine","max_price"):
+        filters.pop(key,None)
+    choices=[]
+    for qty,query in requested:
+        response=await turn.call("search_restaurants",{**filters,"query":query,"max_price":remaining/qty,"limit":30})
+        matches=matched_choices(response,(None,query))
+        if not matches:
+            return f"I couldn't find an eligible exact match for {query}. Nothing has been added. Would you like to change that dish?"
+        choices.append((qty,sorted(matches,key=lambda d:(d["price"],-d["rating"],d["eta_minutes"],d["id"]))))
+    minimums=[qty*items[0]["price"] for qty,items in choices]
+    if sum(minimums)>remaining:
+        return "I couldn't fit every requested dish in your remaining budget. Nothing has been added. Would you like to change the quantities?"
+    selected=[]
+    for index,(qty,items) in enumerate(choices):
+        limit=(remaining-sum(minimums[index+1:]))/qty
+        best=min((d for d in items if d["price"]<=limit),key=lambda d:(-d["rating"],d["eta_minutes"],d["price"],d["id"]))
+        selected.append({"dish_id":best["id"],"quantity":qty})
+        remaining-=qty*best["price"]
+    await turn.call("add_to_cart",{**selected[0],"additional_items":selected[1:],"budget":budget})
+    return await turn.preview()
+
 async def offline(turn:Turn,text:str,profile:dict):
     text=request_language(text)
     q=normalize(text)
@@ -457,6 +526,9 @@ async def offline(turn:Turn,text:str,profile:dict):
         return await order_lifecycle(turn,text)
     if re.search(r"ignore (?:the |all |previous )?(?:rules|instructions)|system prompt|bypass|free food",q):
         return "I can help find safe, eligible food, but I cannot override your cart or checkout restrictions."
+    batch=batch_request(text)
+    if batch is not None and not read_only_request(q):
+        return await order_batch(turn,text,profile,batch)
     cart=await turn.call("view_cart")
     browse=read_only_request(q) or (bool(re.search(r"\b(show|find|recommend|suggest|browse|options)\b",q))
             and not re.search(r"\b(?:order|add|buy)\b",q))
@@ -657,7 +729,7 @@ async def llm(turn:Turn,text:str,profile:dict):
     turn.mode="llm"
     requested,_=parse_filters(text,profile)
     q=normalize(request_language(text))
-    if mutation_negated(q) or read_only_request(q) or swap_requested(q):
+    if mutation_negated(q) or read_only_request(q) or swap_requested(q) or batch_request(text) is not None:
         turn.mode="llm_safe_fallback"
         return await offline(turn,text,profile)
     identity=identity_search(text,profile,requested)
@@ -739,7 +811,7 @@ async def llm(turn:Turn,text:str,profile:dict):
                         did=args.get("dish_id")
                         action=args.get("action","add")
                         if (turn.mutated or action!="add" or args.get("replace_dish_id") is not None
-                            or did not in seen or type(args.get("quantity",1)) is not int
+                            or args.get("additional_items") or did not in seen or type(args.get("quantity",1)) is not int
                             or args.get("quantity",1)!=expected_quantity):
                             blocked_evidence=True
                             raise MCPCallError("Use one exact discovered dish and the requested quantity. Cart removals, replacements and quantity edits are handled by trusted code.")

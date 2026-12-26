@@ -72,7 +72,15 @@ class CartResult(BaseModel):
     revision:int
     eta_minutes:int
 
+class SafetyChecks(BaseModel):
+    diet:Diet
+    allergens:list[str]
+    budget:float
+    revision:int
+    allergen_metadata_only:bool
+
 class PreviewResult(CartResult):
+    safety_checks:SafetyChecks
     confirmation_id:str
     expires_at:float
     requires_high_value_confirmation:bool
@@ -124,15 +132,22 @@ def get_menu(restaurant_id:str,query:str="",diet:Diet|None=None,max_price:Price|
     """Return only eligible dishes from a restaurant. Select by exact dish_id, not generated identifiers."""
     return MenuResult.model_validate(execute(commerce.get_menu,**locals()))
 
+class AdditionalItem(BaseModel):
+    dish_id:str
+    quantity:Annotated[int,Field(ge=1,le=50)]
+
 @mcp.tool()
 def add_to_cart(dish_id:str,quantity:Quantity=1,action:Literal["add","set","remove"]="add",
                 replace_dish_id:str|None=None,budget:Price|None=None,
                 exclude_allergens:list[str]|None=None,diet:Diet|None=None,
-                expected_revision:Annotated[int,Field(ge=0)]|None=None)->CartResult:
-    """Add or edit a safe cart item. set changes quantity, remove deletes; replace_dish_id swaps atomically. Optional budget tightens current cart cap. Pass the revision returned by view_cart as expected_revision to reject stale edits. No order is placed."""
+                expected_revision:Annotated[int,Field(ge=0)]|None=None,
+                additional_items:Annotated[list[AdditionalItem],Field(max_length=4)]|None=None)->CartResult:
+    """Add or edit a safe cart item. For an atomic multi-item addition, provide additional_items (up to four) alongside the primary dish_id and quantity. All items must pass every policy or nothing changes. set changes quantity, remove deletes; replace_dish_id swaps atomically. Pass the revision returned by view_cart as expected_revision to reject stale edits. No order is placed."""
     if action=="add" and quantity==0:
         raise ToolError("INVALID_QUANTITY: add requires positive quantity")
-    return CartResult.model_validate(execute(commerce.add_to_cart,**locals()))
+    params=locals().copy()
+    params["additional_items"]=[item.model_dump() for item in additional_items] if additional_items else None
+    return CartResult.model_validate(execute(commerce.add_to_cart,**params))
 
 @mcp.tool()
 def view_cart()->CartResult:

@@ -422,3 +422,46 @@ async def test_group_change_invalidates_suggestion_even_for_same_tab(identities,
     assert not state.suggestions and state.pending is None
     assert any(e.get("type")=="message" and "cart changed" in e["text"] for e in events)
     assert not any(e.get("name")=="preview_order" for e in events)
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+@pytest.mark.parametrize("fault",["unknown","over_budget","diet","allergen","stale","invalid_qty","replacement"])
+def test_atomic_batch_denial_leaves_entire_cart_unchanged(identities,fault):
+    uid,other,_,_=identities
+    cat=get_catalog()
+    safe=choose(uid)
+    before=commerce.view_cart(uid)
+    extra={"dish_id":safe["id"],"quantity":1}
+    kwargs={"expected_revision":before["revision"]}
+    if fault=="unknown": extra["dish_id"]="not-a-real-dish"
+    elif fault=="over_budget": kwargs["budget"]=safe["price"]
+    elif fault=="diet":
+        extra["dish_id"]=next(d.id for d in cat.dishes.values()
+            if cat.restaurants[d.restaurant_id].city=="Bengaluru" and cat.restaurants[d.restaurant_id].is_open and d.veg_type=="nonveg")
+    elif fault=="allergen":
+        extra["dish_id"]=next(d.id for d in cat.dishes.values()
+            if cat.restaurants[d.restaurant_id].city=="Bengaluru" and cat.restaurants[d.restaurant_id].is_open
+            and d.veg_type=="veg" and allergen_matches(["peanut"],d.allergens or []))
+    elif fault=="stale": kwargs["expected_revision"]=before["revision"]+1
+    elif fault=="invalid_qty": extra["quantity"]=0
+    elif fault=="replacement": kwargs["action"]="set"
+    with pytest.raises(commerce.CommerceError):
+        commerce.add_to_cart(uid,safe["id"],additional_items=[extra],**kwargs)
+    assert commerce.view_cart(uid)==before
+    assert not commerce.view_cart(other)["items"]
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_atomic_batch_preview_has_authoritative_safety_receipt(identities):
+    uid,_,_,_=identities
+    safe=choose(uid)
+    cap=safe["price"]*2
+    assert cap<=500
+    initial=commerce.view_cart(uid)
+    cart=commerce.add_to_cart(uid,safe["id"],additional_items=[{"dish_id":safe["id"],"quantity":1}],
+                              budget=cap,expected_revision=initial["revision"])
+    assert len(cart["items"])==1 and cart["items"][0]["quantity"]==2
+    assert cart["revision"]==initial["revision"]+1
+    preview=commerce.preview_order(uid)
+    assert preview["safety_checks"]=={"diet":"veg","allergens":["peanut"],"budget":cap,
+                                      "revision":cart["revision"],"allergen_metadata_only":True}
+    order=commerce.place_order(uid,preview["confirmation_id"])
+    assert order["items"][0]["quantity"]==2

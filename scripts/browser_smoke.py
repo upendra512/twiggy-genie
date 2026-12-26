@@ -85,6 +85,9 @@ async def main():
         await expect(page.locator("#confirmBlock")).to_be_visible(timeout=30000)
         await expect(page.locator("#cartItems")).not_to_contain_text("basket is empty")
         await expect(page.locator("#toolList")).to_contain_text("preview order")
+        await expect(page.locator("#safetyReceipt")).to_be_visible()
+        await expect(page.locator("#safetyReceipt")).to_contain_text("peanut")
+        await expect(page.locator("#safetyReceipt")).to_contain_text("cross-contact is not verified")
         await page.screenshot(path=OUT/"desktop-preview.png",full_page=True)
         # Same authenticated user, different tab: showing a newer preview
         # must not allow a click on the old one to place the order.
