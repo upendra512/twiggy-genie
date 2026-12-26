@@ -41,6 +41,12 @@ stateDiagram-v2
 
 A confirmation is an opaque 256-bit random secret whose digest is stored in the DB. A confirmation row records the user, cart revision, canonical quote hash, total amount, expiration and used flag. Checkout re-reads authoritative items and policy inside a transaction, consumes the confirmation and empties the cart atomically. PostgreSQL locks the user row; SQLite serializes write transactions with BEGIN IMMEDIATE. Tests exercise simultaneous replay attempts on both engines. The agent's confirmation state is separate: only explicit user approval after a displayed preview triggers checkout, and a higher-risk order needs two approvals. Accepting a recommendation creates a preview rather than an order. The browser also receives a separate random, non-authorizing review reference via SSE. It sends the reference it actually displayed when replying; an old or empty reference cannot approve, decline, or select a newer review in a different tab. The reference is not the database confirmation secret. Text-only authenticated chat clients may omit it for backwards compatibility; an unbound affirmative without any active review cannot reach the model.
 
+## Atomic counted additions and checkout evidence
+
+An optional `additional_items` list on the existing `add_to_cart` tool (maximum four additional lines) and REST edit schema extends the original single-dish input without adding a ninth MCP tool. The shared commerce transaction locks the account, checks the observed revision, aggregates all requested quantities, validates the complete basket and only then writes the cart. No partial additions are committed. Genie routes explicit counted multi-item requests through deterministic selection and budget checks; model-generated additions cannot use this extension. Unclear multi-item requests ask for quantities rather than silently selecting only one.
+
+Checkout preview includes `safety_checks` with the effective diet, normalized allergen exclusions, budget and revision from the same validated transaction. SSE renders the receipt only for that cart revision. The receipt contains no confirmation token; confirmation and order placement remain separate. The metadata limitation is shown in the UI. Unrecognized declared allergens fail closed, and explicit unrecognized allergy statements invalidate the in-memory chat review. Users should persist allergies in their profile; the seed does not establish complete ingredients or cross-contact.
+
 ## Data model
 
 ```mermaid
