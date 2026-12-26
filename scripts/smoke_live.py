@@ -102,6 +102,16 @@ async def verify(base_url):
         cart = await first.call("add_to_cart", {"dish_id": dish["dish_id"], "quantity": 1})
         require(cart["total"] == dish["price"], "Cart price does not match catalogue")
         require(not (await second.call("view_cart"))["items"], "Cross-user cart leak")
+        # Older hosted versions may not expose this optional amendment yet.
+        edit_schema = next(tool.inputSchema for tool in definitions if tool.name == "add_to_cart")
+        stale_revision_blocked = "expected_revision" in edit_schema.get("properties", {})
+        if urlsplit(base_url).hostname in {"127.0.0.1", "localhost", "::1"}:
+            require(stale_revision_blocked, "Revision-aware cart edit schema missing")
+        if stale_revision_blocked:
+            await rejected(first, "add_to_cart", {"dish_id": dish["dish_id"], "quantity": 0,
+                                                 "action": "remove", "expected_revision": cart["revision"] - 1})
+            require(await first.call("view_cart") == cart, "Stale edit changed the cart")
+
         await rejected(first, "place_order", {"confirmation_id": "invalid"})
         preview = await first.call("preview_order")
         require(preview["ready_to_place"] and preview["total"] == cart["total"],
@@ -123,7 +133,7 @@ async def verify(base_url):
 
     print(json.dumps({"result": "pass", "catalogue": "120 restaurants / 3000 dishes",
                       "mcp_tools": 8, "auth_isolation": True, "replay_blocked": True,
-                      "simulated_checkout": True, "cancellation": True}))
+                      "simulated_checkout": True, "cancellation": True, "stale_revision_blocked": stale_revision_blocked}))
 
 
 def main():

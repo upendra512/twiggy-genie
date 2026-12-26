@@ -372,3 +372,72 @@ async def test_provider_gate_uses_offline_without_network_calls(monkeypatch,prof
     assert not provider.sent
     assert turn.provider_requests==0 and turn.provider_error=="local_provider_request_limit"
     assert turn.mode=="llm_safe_fallback" and turn.state.pending is not None
+
+@pytest.mark.asyncio
+async def test_unbound_or_ambiguous_affirmation_never_reaches_model(monkeypatch,profile):
+    from contextlib import asynccontextmanager
+    remote=Remote()
+    @asynccontextmanager
+    async def connection(*args):
+        yield remote
+    monkeypatch.setattr(agent,"connect",connection)
+    monkeypatch.setattr(agent,"STATES",{})
+    for name in agent.LLM_ENV:
+        monkeypatch.setenv(name,"test")
+    async def fail_model(*args):
+        raise AssertionError("An unbound yes must not reach model tools")
+    monkeypatch.setattr(agent,"llm",fail_model)
+    events=[]
+    await agent.run_turn("u","token","yes",profile,events.append,review_id="")
+    assert "no active checkout" in events[-2]["text"]
+    state=agent.state_for("u")
+    state.suggestions=[{"dish_id":"a"},{"dish_id":"b"}]
+    state.review_id="displayed"
+    await agent.run_turn("u","token","haan",profile,events.append,review_id="displayed")
+    assert "Which of the listed" in events[-2]["text"]
+    assert state.suggestions and not remote.calls
+    await agent.run_turn("u","token","no thanks",profile,events.append,review_id=state.review_id)
+    assert not state.suggestions and state.review_id is None
+    assert not remote.calls
+
+
+@pytest.mark.asyncio
+async def test_old_tab_cannot_approve_or_decline_new_high_value_review(monkeypatch,profile):
+    from contextlib import asynccontextmanager
+    class Checkout(Remote):
+        async def call(self,name,args):
+            if name=="place_order":
+                self.calls.append((name,args))
+                return {"order_id":"id","total":2500,"eta_minutes":20,"status":"PLACED"}
+            result=await super().call(name,args)
+            if name=="preview_order":
+                result.update(total=2500,requires_high_value_confirmation=not args.get("high_value_ack",False),
+                              confirmation_id="second-secret" if args.get("high_value_ack") else "first-secret")
+            return result
+    remote=Checkout()
+    @asynccontextmanager
+    async def connection(*args):
+        yield remote
+    monkeypatch.setattr(agent,"connect",connection)
+    monkeypatch.setattr(agent,"STATES",{})
+    state=agent.state_for("u")
+    state.pending="first-secret"
+    state.high_value=True
+    state.review_id="first-review"
+    events=[]
+    await agent.run_turn("u","token","yes",profile,events.append,review_id="first-review")
+    assert state.pending=="second-secret" and not state.high_value
+    current=state.review_id
+    assert current and current!="first-review"
+    assert not any("second-secret" in json.dumps(e) for e in events)
+    before=list(remote.calls)
+    for text,review in [("yes","first-review"),("no","first-review"),("confirm","")]:
+        events.clear()
+        await agent.run_turn("u","token",text,profile,events.append,review_id=review)
+        assert "no longer current" in events[-2]["text"]
+        assert not any(e["type"]=="review" for e in events)
+        assert state.pending=="second-secret" and state.review_id==current
+    assert remote.calls==before
+    await agent.run_turn("u","token","yes",profile,events.append,review_id=current)
+    assert ("place_order",{"confirmation_id":"second-secret"}) in remote.calls
+    assert state.pending is None and state.review_id is None

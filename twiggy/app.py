@@ -111,6 +111,8 @@ async def edit_profile(data:Profile,uid:UserID):
         result=commerce.update_profile(uid,data)
         state.history.clear()
         state.pending=None
+        state.review_id=None
+        state.order_lookup=None
         state.high_value=False
         state.guard_allergens.clear()
         state.guard_diet=None
@@ -186,6 +188,7 @@ class CartEdit(BaseModel):
     budget:float|None=Field(default=None,gt=0,le=100000,allow_inf_nan=False)
     exclude_allergens:list[str]|None=None
     diet:Literal["veg","jain","eggetarian","nonveg"]|None=None
+    expected_revision:int|None=Field(default=None,ge=0)
 
 @app.post("/api/cart/items")
 def edit_cart(data:CartEdit,uid:UserID):
@@ -221,6 +224,9 @@ def cancel(order_id:str,uid:UserID):
 
 class ChatMessage(BaseModel):
     message:str=Field(min_length=1,max_length=2000)
+    # Browser supplies the review it actually displayed (empty if none).
+    # Optional for existing authenticated text-only API clients.
+    review_id:str|None=Field(default=None,max_length=64)
 
 def sse(event):
     return "data: "+json.dumps(event,ensure_ascii=False,separators=(",",":"))+"\n\n"
@@ -232,7 +238,7 @@ async def chat(data:ChatMessage,uid:UserID,authorization:Annotated[str,Header()]
         queue=asyncio.Queue()
         async def worker():
             try:
-                await run_turn(uid,authorization,data.message,user_profile,queue.put_nowait)
+                await run_turn(uid,authorization,data.message,user_profile,queue.put_nowait,review_id=data.review_id)
             except Exception:
                 queue.put_nowait({"type":"message","text":"The assistant could not complete this request. Check your cart or order status before retrying."})
             finally:

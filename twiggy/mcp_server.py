@@ -127,8 +127,9 @@ def get_menu(restaurant_id:str,query:str="",diet:Diet|None=None,max_price:Price|
 @mcp.tool()
 def add_to_cart(dish_id:str,quantity:Quantity=1,action:Literal["add","set","remove"]="add",
                 replace_dish_id:str|None=None,budget:Price|None=None,
-                exclude_allergens:list[str]|None=None,diet:Diet|None=None)->CartResult:
-    """Add or edit a safe cart item. set changes quantity, remove deletes; replace_dish_id swaps atomically. Optional budget tightens current cart cap. No order is placed."""
+                exclude_allergens:list[str]|None=None,diet:Diet|None=None,
+                expected_revision:Annotated[int,Field(ge=0)]|None=None)->CartResult:
+    """Add or edit a safe cart item. set changes quantity, remove deletes; replace_dish_id swaps atomically. Optional budget tightens current cart cap. Pass the revision returned by view_cart as expected_revision to reject stale edits. No order is placed."""
     if action=="add" and quantity==0:
         raise ToolError("INVALID_QUANTITY: add requires positive quantity")
     return CartResult.model_validate(execute(commerce.add_to_cart,**locals()))

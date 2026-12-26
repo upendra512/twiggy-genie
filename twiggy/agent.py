@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections import deque
 from dataclasses import dataclass,field
@@ -59,12 +60,13 @@ class ProviderGate:
 PROVIDER_GATE=ProviderGate()
 
 AFFIRM=re.compile(r"^(?:yes|y|confirm|proceed|place(?: the| my)? order|yes[,]? (?:please|confirm|place(?: the| my)? order)|haan|han|ha|ji|हाँ|हां|go ahead)(?:[.! ]*)$",re.I)
-NEGATIVE=re.compile(r"^(?:no|nope|not now|don't order|do not order|cancel checkout|nahi|nahin|नहीं)(?:[.! ]*)$",re.I)
+NEGATIVE=re.compile(r"^(?:no|nope|no thanks|not now|not yet|don't order|do not order|cancel checkout|nahi|nahin|नहीं)(?:[.! ]*)$",re.I)
 
 @dataclass
 class ChatState:
     history:list[dict]=field(default_factory=list)
     pending:str|None=None
+    review_id:str|None=None
     high_value:bool=False
     last_order:str|None=None
     order_lookup:str|None=None
@@ -107,6 +109,7 @@ class Turn:
         self.emit=emit
         self.calls=0
         self.mutated=False
+        self.cart_revision=None
         self.tokens={"prompt_tokens":0,"completion_tokens":0}
         self.mode="offline"
         self.provider_requests=0
@@ -114,6 +117,8 @@ class Turn:
     
     async def call(self,name,args=None):
         args=dict(args or {})
+        if name=="add_to_cart" and self.cart_revision is not None:
+            args.setdefault("expected_revision",self.cart_revision)
         if name in {"search_restaurants","get_menu","add_to_cart","preview_order"}:
             if self.state.guard_allergens:
                 args["exclude_allergens"]=sorted(set(args.get("exclude_allergens") or [])|self.state.guard_allergens)
@@ -135,6 +140,7 @@ class Turn:
         if name=="add_to_cart":
             self.mutated=True
         if name in {"add_to_cart","view_cart","preview_order"}:
+            self.cart_revision=result.get("revision")
             self.emit({"type":"cart","cart":redact(result)})
         if name in {"place_order","track_order","cancel_order"}:
             self.emit({"type":"order","order":result})
@@ -728,6 +734,8 @@ async def llm(turn:Turn,text:str,profile:dict):
                             if key in requested:
                                 args[key]=max(args.get(key) if args.get(key) is not None else requested[key],requested[key])
                     if name=="add_to_cart":
+                        # Revision is derived from a trusted tool result, not model text.
+                        args.pop("expected_revision",None)
                         did=args.get("dish_id")
                         action=args.get("action","add")
                         if (turn.mutated or action!="add" or args.get("replace_dish_id") is not None
@@ -750,23 +758,35 @@ async def llm(turn:Turn,text:str,profile:dict):
         return await turn.preview()
     return "I couldn't safely finish that request. Could you specify a dish or cuisine?"
 
-async def run_turn(uid,bearer,text,profile,emit,url=None):
+async def run_turn(uid,bearer,text,profile,emit,url=None,review_id=None):
     state=state_for(uid)
     start=time.perf_counter()
     async with state.lock:
         async with connect(bearer,url) as remote:
             turn=Turn(state,remote,emit)
+            selection_words={"first","second","third","the first one","the second one","the third one","1","2","3"}
+            affirmative=bool(AFFIRM.fullmatch(text.strip()))
+            negative=bool(NEGATIVE.fullmatch(text.strip()))
+            choice=bool(state.suggestions and normalize(text) in selection_words)
+            stale_review=bool((state.pending or state.suggestions) and (affirmative or negative or choice)
+                              and review_id is not None and review_id!=state.review_id)
             try:
-                if lifecycle_requested(text,state):
+                if stale_review:
+                    # Do not invalidate or disclose another tab's newer review.
+                    reply="That review is no longer current in this tab. Review the latest cart or ask for new options before confirming."
+                elif lifecycle_requested(text,state):
                     state.suggestions.clear()
                     state.pending=None
                     state.high_value=False
                     reply=await order_lifecycle(turn,text)
-                elif AFFIRM.fullmatch(text.strip()) and state.pending:
+                elif affirmative and state.pending:
                     reply=await turn.confirm()
-                elif AFFIRM.fullmatch(text.strip()) and len(state.suggestions)==1:
+                elif affirmative and len(state.suggestions)==1:
                     reply=await turn.accept_suggestion(0)
-                elif state.suggestions and normalize(text) in {"first","second","third","the first one","the second one","the third one","1","2","3"}:
+                elif affirmative:
+                    reply=("Which of the listed options would you like?" if state.suggestions else
+                           "There is no active checkout preview. Tell me what you would like to order.")
+                elif choice:
                     key=normalize(text)
                     index=0 if "first" in key or key=="1" else 1 if "second" in key or key=="2" else 2
                     if index>=len(state.suggestions):
@@ -778,7 +798,7 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
                     state.pending=None
                     state.high_value=False
                     reply="Please specify a positive budget. Nothing has been changed."
-                elif NEGATIVE.fullmatch(text.strip()):
+                elif negative:
                     state.suggestions.clear()
                     state.pending=None
                     state.high_value=False
@@ -822,6 +842,19 @@ async def run_turn(uid,bearer,text,profile,emit,url=None):
                 state.pending=None
                 state.high_value=False
                 reply="I couldn't complete that safely. "+str(exc)
+            if not stale_review:
+                # Bind each displayed suggestion to its observed cart version.
+                # A guest or external client may change the cart before acceptance.
+                if turn.cart_revision is not None:
+                    for suggestion in state.suggestions:
+                        suggestion.setdefault("expected_revision",turn.cart_revision)
+                if state.pending or state.suggestions:
+                    state.review_id=secrets.token_urlsafe(18)
+                    emit({"type":"review","review_id":state.review_id,
+                          "kind":"checkout" if state.pending else "suggestions",
+                          "high_value":state.high_value})
+                else:
+                    state.review_id=None
             if not lifecycle_requested(text,state) and not ORDER_ID_RE.fullmatch(text.strip()):
                 state.order_lookup=None
             state.history.extend([{"role":"user","content":text},{"role":"assistant","content":reply}])

@@ -177,12 +177,17 @@ def _validate(u,quantities:dict[str,int],budget:int,exclude_allergens=(),diet=No
     return amount
 
 def add_to_cart(uid:str,dish_id:str,quantity:int=1,action:str="add",replace_dish_id:str|None=None,
-                budget:float|None=None,exclude_allergens:list[str]|None=None,diet:str|None=None):
+                budget:float|None=None,exclude_allergens:list[str]|None=None,diet:str|None=None,
+                expected_revision:int|None=None):
     with session(write=True) as db:
         u=require_user(db,uid,True)
-        return _edit_cart(db,u,dish_id,quantity,action,replace_dish_id,budget,exclude_allergens,diet)
+        return _edit_cart(db,u,dish_id,quantity,action,replace_dish_id,budget,exclude_allergens,diet,expected_revision)
 
-def _edit_cart(db,u,dish_id,quantity=1,action="add",replace_dish_id=None,budget=None,exclude_allergens=None,diet=None):
+def _edit_cart(db,u,dish_id,quantity=1,action="add",replace_dish_id=None,budget=None,exclude_allergens=None,diet=None,
+               expected_revision=None):
+    # Check under the same write lock as quantity/policy validation.
+    if expected_revision is not None and expected_revision!=u.cart_revision:
+        raise CommerceError("STALE_CART","Your cart changed since it was reviewed. Review the current cart and try again.")
     uid=u.id
     rows={row.dish_id:row for row in _cart_rows(db,uid)}
     quantities={k:row.quantity for k,row in rows.items()}

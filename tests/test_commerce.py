@@ -361,3 +361,64 @@ async def test_chat_free_of_allergens_preserves_strict_rules_against_real_catalo
         assert any(e.get("type")=="order" and e["order"]["status"]=="PLACED" for e in events)
     else:
         assert not cart["items"] and agent.state_for(uid).pending is None
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_expected_revision_rejects_stale_rest_and_swap_without_mutation(identities):
+    from fastapi.testclient import TestClient
+    from twiggy.app import app
+    uid,_,token,_=identities
+    safe=choose(uid)
+    before=commerce.add_to_cart(uid,safe["id"])
+    invite=commerce.create_group(uid)["invite"]
+    after=commerce.group_add(invite,safe["id"])
+    assert after["revision"]>before["revision"]
+    with pytest.raises(commerce.CommerceError) as exc:
+        commerce.add_to_cart(uid,safe["id"],action="set",quantity=1,expected_revision=before["revision"])
+    assert exc.value.code=="STALE_CART"
+    client=TestClient(app)
+    stale=client.post("/api/cart/items",headers={"Authorization":"Bearer "+token},
+                      json={"dish_id":safe["id"],"quantity":1,"replace_dish_id":safe["id"],
+                            "expected_revision":before["revision"]})
+    assert stale.status_code==400 and stale.json()["error"]=="STALE_CART"
+    assert commerce.view_cart(uid)==after
+    updated=commerce.add_to_cart(uid,safe["id"],action="set",quantity=1,expected_revision=after["revision"])
+    assert updated["items"][0]["quantity"]==1
+    assert updated["revision"]>after["revision"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+async def test_group_change_invalidates_suggestion_even_for_same_tab(identities,monkeypatch):
+    from contextlib import asynccontextmanager
+    from twiggy import agent
+    from twiggy.mcp_client import MCPCallError
+    uid,_,token,_=identities
+    safe=choose(uid)
+    class LocalCommerce:
+        async def call(self,name,args):
+            try:
+                return getattr(commerce,name)(uid,**args)
+            except commerce.CommerceError as exc:
+                raise MCPCallError(str(exc)) from exc
+    @asynccontextmanager
+    async def connection(*args):
+        yield LocalCommerce()
+    monkeypatch.setattr(agent,"connect",connection)
+    monkeypatch.setattr(agent,"STATES",{})
+    for name in agent.LLM_ENV:
+        monkeypatch.delenv(name,raising=False)
+    events=[]
+    profile=commerce.profile_view(uid)
+    await agent.run_turn(uid,"Bearer "+token,"Suggest breakfast",profile,events.append,review_id="")
+    state=agent.state_for(uid)
+    assert state.suggestions and state.review_id and state.pending is None
+    assert state.suggestions[0]["expected_revision"]==commerce.view_cart(uid)["revision"]
+    review=state.review_id
+    invite=commerce.create_group(uid)["invite"]
+    after=commerce.group_add(invite,safe["id"])
+    events.clear()
+    await agent.run_turn(uid,"Bearer "+token,"first",profile,events.append,review_id=review)
+    assert commerce.view_cart(uid)==after
+    assert not state.suggestions and state.pending is None
+    assert any(e.get("type")=="message" and "cart changed" in e["text"] for e in events)
+    assert not any(e.get("name")=="preview_order" for e in events)
