@@ -465,3 +465,20 @@ def test_atomic_batch_preview_has_authoritative_safety_receipt(identities):
                                       "revision":cart["revision"],"allergen_metadata_only":True}
     order=commerce.place_order(uid,preview["confirmation_id"])
     assert order["items"][0]["quantity"]==2
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_unrecognized_allergy_fails_closed_for_search_and_cart(identities):
+    uid,_,_,_=identities
+    safe=choose(uid)
+    assert commerce.search_restaurants(uid,exclude_allergens=["unlisted ingredient"])["restaurants"]==[]
+    before=commerce.view_cart(uid)
+    with pytest.raises(commerce.CommerceError) as exc:
+        commerce.add_to_cart(uid,safe["id"],exclude_allergens=["unlisted ingredient"])
+    assert exc.value.code=="UNVERIFIED_ALLERGEN"
+    assert commerce.view_cart(uid)==before
+    token=create_identity(Profile(diet="veg",allergens=["unlisted ingredient"],city="Bengaluru",budget=500))
+    other=resolve_token("Bearer "+token)
+    assert not commerce.search_restaurants(other)["restaurants"]
+    with pytest.raises(commerce.CommerceError) as exc:
+        commerce.add_to_cart(other,safe["id"])
+    assert exc.value.code=="UNVERIFIED_ALLERGEN"

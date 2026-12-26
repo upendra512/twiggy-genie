@@ -112,10 +112,31 @@ async def verify(base_url):
                                                  "action": "remove", "expected_revision": cart["revision"] - 1})
             require(await first.call("view_cart") == cart, "Stale edit changed the cart")
 
+        batch_supported = "additional_items" in edit_schema.get("properties", {})
+        if urlsplit(base_url).hostname in {"127.0.0.1", "localhost", "::1"}:
+            require(batch_supported, "Atomic batch schema missing")
+        if batch_supported:
+            cheap=min(dishes,key=lambda d:d["price"])
+            require(cheap["price"]*2<=PROFILE["budget"], "No affordable batch smoke candidate")
+            empty=await second.call("view_cart")
+            await rejected(second,"add_to_cart",{"dish_id":cheap["dish_id"],"quantity":1,
+                "additional_items":[{"dish_id":"nonexistent-smoke-test","quantity":1}],
+                "expected_revision":empty["revision"]})
+            require(await second.call("view_cart")==empty,"Rejected batch partially changed cart")
+            batch=await second.call("add_to_cart",{"dish_id":cheap["dish_id"],"quantity":1,
+                "additional_items":[{"dish_id":cheap["dish_id"],"quantity":1}],
+                "expected_revision":empty["revision"]})
+            require(batch["items"][0]["quantity"]==2 and batch["total"]==cheap["price"]*2,
+                    "Atomic batch did not preserve both quantities")
+            require(await first.call("view_cart")==cart,"Batch crossed ownership boundary")
         await rejected(first, "place_order", {"confirmation_id": "invalid"})
         preview = await first.call("preview_order")
         require(preview["ready_to_place"] and preview["total"] == cart["total"],
                 "Preview differs from cart")
+        if batch_supported:
+            receipt=preview["safety_checks"]
+            require(receipt["revision"]==cart["revision"] and receipt["diet"]==PROFILE["diet"]
+                    and receipt["allergen_metadata_only"],"Authoritative checkout receipt missing")
         args = {"confirmation_id": preview["confirmation_id"]}
         await rejected(second, "place_order", args)
         order = await first.call("place_order", args)
@@ -133,7 +154,7 @@ async def verify(base_url):
 
     print(json.dumps({"result": "pass", "catalogue": "120 restaurants / 3000 dishes",
                       "mcp_tools": 8, "auth_isolation": True, "replay_blocked": True,
-                      "simulated_checkout": True, "cancellation": True, "stale_revision_blocked": stale_revision_blocked}))
+                      "simulated_checkout": True, "cancellation": True, "stale_revision_blocked": stale_revision_blocked, "batch_verified": batch_supported}))
 
 
 def main():

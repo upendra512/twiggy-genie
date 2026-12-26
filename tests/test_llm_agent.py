@@ -453,6 +453,9 @@ async def test_old_tab_cannot_approve_or_decline_new_high_value_review(monkeypat
     ("Order 2 dosa and 1 impossible mystery",[]),
     ("Order 2 dosa without peanuts and almonds",None),
     ("Order spicy and vegetarian food",None),
+    ("Order dosa and idli",[]),
+    ("Order 2 dosa and idli",[]),
+    ("Order paneer without peanuts and almonds",None),
 ])
 def test_counted_batch_parser(text,expected):
     assert agent.batch_request(text)==expected
@@ -509,3 +512,33 @@ async def test_model_cannot_smuggle_an_extra_batch_item(monkeypatch,profile):
     turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
     await agent.llm(turn,"order paneer",profile)
     assert all(not args.get("additional_items") for name,args in remote.calls if name=="add_to_cart")
+
+@pytest.mark.parametrize("text,expected",[
+    ("I am allergic to coconut",True),
+    ("I am allergic to peanuts and coconut",True),
+    ("I am intolerant to onion",True),
+    ("I am allergic to peanuts and almonds",False),
+    ("I am allergic to peanuts and want dosa",False),
+    ("Order food without peanuts",False),
+])
+def test_unverified_allergy_detection(text,expected):
+    assert agent.unverified_allergy(agent.normalize(text)) is expected
+
+@pytest.mark.asyncio
+async def test_unverified_allergy_invalidates_pending_chat_review(monkeypatch,profile):
+    from contextlib import asynccontextmanager
+    remote=Remote()
+    @asynccontextmanager
+    async def connection(*args):
+        yield remote
+    monkeypatch.setattr(agent,"connect",connection)
+    monkeypatch.setattr(agent,"STATES",{})
+    state=agent.state_for("u")
+    state.pending="previous-secret"
+    state.review_id="old-review"
+    events=[]
+    await agent.run_turn("u","token","I am allergic to coconut",profile,events.append,review_id="old-review")
+    assert state.pending is None and state.review_id is None
+    assert "unverified allergy" in state.guard_allergens
+    assert "cannot verify" in events[-2]["text"]
+    assert not remote.calls

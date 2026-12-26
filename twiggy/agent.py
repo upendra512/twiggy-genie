@@ -219,6 +219,20 @@ def allergy_exclusions(q):
         dish=dish[:start]+" "+dish[end:]
     return sorted(names),dish
 
+_EXPLICIT_ALLERGY=re.compile(r"\b(?:allergic to|allergy to|allergies to|intolerant to|intolerance to|sensitive to|can t eat|cannot eat)\s+(?:(?:any|all|traces of)\s+)?")
+def unverified_allergy(q):
+    """Recognize explicit allergy statements outside the supported vocabulary."""
+    for prefix in _EXPLICIT_ALLERGY.finditer(q):
+        tail=q[prefix.end():]
+        known=re.match(_ALLERGEN_LIST+r"\b",tail)
+        if not known:
+            return True
+        rest=tail[known.end():].strip()
+        extra=re.match(r"(?:and|or)\s+(\w+)",rest)
+        if extra and extra.group(1) not in {"i","want","need","would","please","order","get","add","buy","find","prefer","am","have","can","could","must","make","show","suggest","recommend"}:
+            return True
+    return False
+
 def requested_quantity(q):
     number=r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
     dish_pattern="(?:"+"|".join(re.escape(w) for w in sorted(DISH_WORDS,key=len,reverse=True))+r")(?:s|es)?"
@@ -462,6 +476,13 @@ def batch_request(text):
     """
     q=normalize(request_language(text))
     if not _BATCH_START.match(q) or not _BATCH_SEPARATOR.search(q):
+        # A conjunction between two plausible dish requests must not silently
+        # collapse into a single item. Ask for counts if the grammar is unclear.
+        if re.match(r"^(?:please )?(?:order|get|buy|add)\b",q) and not re.search(r"\bfrom\b",q):
+            _,food_text=allergy_exclusions(q)
+            segments=re.split(r"\s+(?:and|plus)\s+",food_text)
+            if sum(any(name_matches(segment,w) for w in DISH_WORDS) for segment in segments)>1:
+                return []
         return None
     if re.search(r"\bfrom\b|\bor\b|\b(?:swap|replace|remove|delete)\b",q):
         return []
@@ -867,6 +888,12 @@ async def run_turn(uid,bearer,text,profile,emit,url=None,review_id=None):
                         reply="Which of the listed options would you like?"
                     else:
                         reply=await turn.accept_suggestion(index)
+                elif unverified_allergy(normalize(request_language(text))):
+                    state.suggestions.clear()
+                    state.pending=None
+                    state.high_value=False
+                    state.guard_allergens.add("unverified allergy")
+                    reply="I cannot verify that allergy from the catalogue. No food has been added or ordered. Please review your saved allergy preferences before continuing."
                 elif invalid_budget(text):
                     state.suggestions.clear()
                     state.pending=None

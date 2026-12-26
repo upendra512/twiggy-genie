@@ -74,6 +74,10 @@ def violations(profile: Diet, allergens: Iterable[str], dish: DishPolicy) -> lis
             errors.append("UNKNOWN_ALLERGENS")
         elif allergen_matches(restrictions,dish.allergens):
             errors.append("ALLERGEN_VIOLATION")
+        elif any(canonical_allergen(name) not in ALIASES for name in restrictions):
+            # An unrecognized declared restriction is not evidence of absence.
+            # The seed has allergen categories, not a full ingredient list.
+            errors.append("UNVERIFIED_ALLERGEN")
     if not dish.price.is_finite() or dish.price <= 0:
         errors.append("INVALID_PRICE")
     return errors
