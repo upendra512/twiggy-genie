@@ -390,6 +390,8 @@ async def test_unbound_or_ambiguous_affirmation_never_reaches_model(monkeypatch,
     events=[]
     await agent.run_turn("u","token","yes",profile,events.append,review_id="")
     assert "no active checkout" in events[-2]["text"]
+    await agent.run_turn("u","token","first",profile,events.append,review_id="old-review")
+    assert "no active suggestions" in events[-2]["text"]
     state=agent.state_for("u")
     state.suggestions=[{"dish_id":"a"},{"dish_id":"b"}]
     state.review_id="displayed"

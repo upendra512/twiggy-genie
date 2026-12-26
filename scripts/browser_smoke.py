@@ -69,7 +69,8 @@ async def check_voice(browser,issues):
 async def main():
     async with async_playwright() as p:
         browser=await p.chromium.launch(headless=True)
-        page=await browser.new_page(viewport={"width":1366,"height":900})
+        host_context=await browser.new_context(viewport={"width":1366,"height":900})
+        page=await host_context.new_page()
         issues=[]
         page.on("pageerror",lambda err:issues.append(str(err)))
         response=await page.goto(BASE)

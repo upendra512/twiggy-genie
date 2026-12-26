@@ -767,7 +767,7 @@ async def run_turn(uid,bearer,text,profile,emit,url=None,review_id=None):
             selection_words={"first","second","third","the first one","the second one","the third one","1","2","3"}
             affirmative=bool(AFFIRM.fullmatch(text.strip()))
             negative=bool(NEGATIVE.fullmatch(text.strip()))
-            choice=bool(state.suggestions and normalize(text) in selection_words)
+            choice=normalize(text) in selection_words
             stale_review=bool((state.pending or state.suggestions) and (affirmative or negative or choice)
                               and review_id is not None and review_id!=state.review_id)
             try:
@@ -789,7 +789,9 @@ async def run_turn(uid,bearer,text,profile,emit,url=None,review_id=None):
                 elif choice:
                     key=normalize(text)
                     index=0 if "first" in key or key=="1" else 1 if "second" in key or key=="2" else 2
-                    if index>=len(state.suggestions):
+                    if not state.suggestions:
+                        reply="There are no active suggestions. Ask for new options first."
+                    elif index>=len(state.suggestions):
                         reply="Which of the listed options would you like?"
                     else:
                         reply=await turn.accept_suggestion(index)
