@@ -17,6 +17,7 @@ VOICE_MOCK = """() => {
     window.SpeechRecognition = class {
         start() { window.lastVoice = this; }
         abort() { this.onend?.(); }
+        stop() { this.onend?.(); }
     };
     Object.defineProperty(window, "speechSynthesis", {configurable:true, value:{
         speak: utterance => window.spoken.push({text:utterance.text,lang:utterance.lang}),
@@ -39,6 +40,8 @@ async def check_voice(browser,issues):
     await voice.get_by_role("button",name="Speak a message").click()
     await expect(voice.locator("#voice")).to_have_attribute("aria-pressed","true")
     assert await voice.evaluate("window.lastVoice.lang")== "hi-IN"
+    assert await voice.evaluate("window.lastVoice.continuous && window.lastVoice.interimResults")
+    await expect(voice.get_by_role("button",name="Send")).to_be_disabled()
     await voice.get_by_role("button",name="Stop voice input").click()
     await expect(voice.locator("#voice")).to_have_attribute("aria-pressed","false")
     await voice.get_by_role("button",name="Speak a message").click()
@@ -47,11 +50,20 @@ async def check_voice(browser,issues):
     await expect(voice.locator("#voice")).to_have_attribute("aria-pressed","false")
     await voice.get_by_role("button",name="Speak a message").click()
     transcript="Mujhe teekha veg khana chahiye 300 ke andar, bina moongphali"
-    await voice.evaluate("""text => {
-        const result=[{transcript:text}]; result.isFinal=true;
+    await voice.evaluate("""() => {
+        const result=[{transcript:"Mujhe teekha"}]; result.isFinal=false;
         window.lastVoice.onresult({results:[result]});
-        window.lastVoice.onend();
+    }""")
+    await expect(voice.get_by_role("textbox",name="Message Genie")).to_have_value("Mujhe teekha")
+    await expect(voice.locator("#voiceStatus")).to_contain_text("provisional")
+    await expect(voice.get_by_role("button",name="Send")).to_be_disabled()
+    await voice.evaluate("""text => {
+        const first=[{transcript:"Mujhe teekha veg khana chahiye"}]; first.isFinal=true;
+        const second=[{transcript:text.slice(first[0].transcript.length).trim()}]; second.isFinal=true;
+        window.lastVoice.onresult({results:[first,second]});
     }""",transcript)
+    await voice.get_by_role("button",name="Stop voice input").click()
+    await expect(voice.get_by_role("button",name="Send")).to_be_enabled()
     await expect(voice.get_by_role("textbox",name="Message Genie")).to_have_value(transcript)
     await expect(voice.locator("#voiceStatus")).to_contain_text("Review it")
     await expect(voice.locator("#cartItems")).to_contain_text("basket is empty")

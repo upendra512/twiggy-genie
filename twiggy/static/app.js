@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const money=n=>"₹"+Number(n||0).toLocaleString("en-IN",{maximumFractionDigits:2});
 let token=localStorage.getItem("twiggy_token")||"", profile=null, mode="demo", busy=false, tracking=null, toolSeq=0;
-let recognition=null, reviewId="";
+let recognition=null, voiceTimer=null, reviewId="";
 const headers=()=>({"Content-Type":"application/json",Authorization:"Bearer "+token});
 function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
 async function api(path,options={}){const r=await fetch(path,{...options,headers:{...headers(),...(options.headers||{})}});const data=await r.json();if(!r.ok)throw Error(data.message||data.detail||data.error||"Request failed");return data;}
@@ -47,33 +47,64 @@ async function readSSE(response,handle){if(!response.ok)throw Error("Connection 
 async function watchOrder(order){if(tracking)tracking.abort();tracking=new AbortController();try{const response=await fetch("/api/orders/"+encodeURIComponent(order.order_id)+"/events",{headers:headers(),signal:tracking.signal});await readSSE(response,e=>{if(e.order)renderOrder(e.order)})}catch(err){if(err.name!=="AbortError")console.warn("Tracking stream disconnected");}}
 async function send(text){text=text.trim();if(!text||busy||!token)return;stopVoice();window.speechSynthesis?.cancel();busy=true;const displayedReview=reviewId;reviewId="";$("safetyReceipt").classList.add("hidden");$("voice").disabled=true;$("send").disabled=true;$("confirmOrder").disabled=true;$("declineOrder").disabled=true;$("confirmBlock").classList.add("hidden");$("suggestions").classList.add("hidden");$("input").value="";message("user",text);
   try{const response=await fetch("/api/chat",{method:"POST",headers:headers(),body:JSON.stringify({message:text,review_id:displayedReview})});await readSSE(response,event=>{if(event.type==="tool_start")toolStart(event);if(event.type==="tool_result")toolResult(event);if(event.type==="cart")renderCart(event.cart);if(event.type==="safety_receipt")renderSafetyReceipt(event.checks);if(event.type==="review")renderReview(event);if(event.type==="message")message("assistant",event.text);if(event.type==="order"){if(tracking)tracking.abort();renderOrder(event.order);if(event.order.status==="PLACED"){$("groupLink").value="";$("groupLinkBox").classList.add("hidden");groupStatus("Order placed; any previous invite has been revoked.");}if(!["CANCELLED","DELIVERED"].includes(event.order.status))watchOrder(event.order)}});}catch(err){message("assistant","Something went wrong. Please try again.");}finally{busy=false;$("voice").disabled=false;$("send").disabled=false;$("confirmOrder").disabled=false;$("declineOrder").disabled=false;$("input").focus();}}
-$("composer").addEventListener("submit",e=>{e.preventDefault();send($("input").value)});$("input").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send($("input").value)}});$("confirmOrder").addEventListener("click",()=>send("yes"));$("declineOrder").addEventListener("click",()=>send("no"));for(const b of document.querySelectorAll("[data-prompt]"))b.addEventListener("click",()=>send(b.dataset.prompt));
+$("composer").addEventListener("submit",e=>{e.preventDefault();if(!recognition)send($("input").value)});$("input").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();if(!recognition)send($("input").value)}});$("confirmOrder").addEventListener("click",()=>send("yes"));$("declineOrder").addEventListener("click",()=>send("no"));for(const b of document.querySelectorAll("[data-prompt]"))b.addEventListener("click",()=>send(b.dataset.prompt));
 function voiceStatus(text){$("voiceStatus").textContent=text;}
-function voiceIdle(){recognition=null;$("voice").setAttribute("aria-pressed","false");$("voice").setAttribute("aria-label","Speak a message");}
+function voiceIdle(){
+  recognition=null;clearTimeout(voiceTimer);voiceTimer=null;
+  $("voice").setAttribute("aria-pressed","false");$("voice").setAttribute("aria-label","Speak a message");
+  $("input").readOnly=false;$("voiceLang").disabled=false;
+  $("send").disabled=busy;
+}
 function stopVoice(){
   if(!recognition)return;
   const active=recognition;voiceIdle();
   try{active.abort()}catch{}
-  voiceStatus("Voice stopped. You can type or start again.");
+  voiceStatus("Voice stopped. Review or edit any captured text before sending.");
+}
+function finishVoice(){
+  const active=recognition;if(!active)return;
+  clearTimeout(voiceTimer);
+  voiceStatus("Finishing transcription…");
+  voiceTimer=setTimeout(()=>{if(recognition===active)stopVoice()},3000);
+  try{active.stop()}catch{stopVoice()}
 }
 $("voice").addEventListener("click",()=>{
   if(busy||!token||!profile)return;
-  if(recognition){stopVoice();return;}
+  if(recognition){finishVoice();return;}
   const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(!Recognition){voiceStatus("Voice input is not supported in this browser. You can still type.");return;}
   try{
     window.speechSynthesis?.cancel();
-    const active=new Recognition();
-    recognition=active;active.lang=$("voiceLang").value;active.interimResults=false;active.continuous=false;
+    const active=new Recognition(),base=$("input").value.trim();
+    let captured="",partial=false;
+    recognition=active;active.lang=$("voiceLang").value;active.interimResults=true;active.continuous=true;
     $("voice").setAttribute("aria-pressed","true");$("voice").setAttribute("aria-label","Stop voice input");
-    voiceStatus("Listening… press the microphone again to stop.");
+    $("input").readOnly=true;$("voiceLang").disabled=true;$("send").disabled=true;
+    voiceStatus("Listening… speak naturally, then press the microphone to finish.");
     active.onresult=e=>{
       if(recognition!==active||busy)return;
-      const transcript=Array.from(e.results).filter(result=>result.isFinal!==false).map(result=>result[0].transcript).join(" ").trim();
-      if(transcript){$("input").value=transcript.slice(0,2000);voiceStatus("Transcript ready. Review it, then press Send.");$("input").focus();}
+      const results=Array.from(e.results);
+      captured=results.map(result=>result[0]?.transcript||"").join(" ").replace(/\s+/g," ").trim();
+      partial=results.some(result=>result.isFinal===false);
+      $("input").value=[base,captured].filter(Boolean).join(" ").slice(0,2000);
+      if(captured){
+        voiceStatus(partial?"Listening… provisional transcript; press the microphone to finish.":"Listening… press the microphone to finish.");
+      }
     };
-    active.onerror=()=>{if(recognition===active){voiceIdle();voiceStatus("Voice input failed or microphone access was denied. Please type or try again.");}};
-    active.onend=()=>{if(recognition===active){voiceIdle();if($("voiceStatus").textContent.startsWith("Listening"))voiceStatus("No transcript received. Try again or type your message.");}};
+    active.onerror=e=>{
+      if(recognition!==active)return;
+      const errors={"not-allowed":"Microphone access was denied. Allow microphone access in browser settings.","service-not-allowed":"Speech recognition service access was denied by the browser.","audio-capture":"No working microphone was detected. Check your input device.","no-speech":"No speech was detected. Move closer to the microphone and try again.","network":"The browser speech service is unavailable. Check your connection or type."};
+      voiceIdle();
+      voiceStatus((errors[e.error]||"Voice input failed. Try again or type.")+(captured?" Review the captured text before sending.":""));
+    };
+    active.onend=()=>{
+      if(recognition!==active)return;
+      voiceIdle();
+      voiceStatus(captured?(partial?"Partial transcript retained. Review it and correct any errors, then press Send.":"Transcript ready. Review it, then press Send."):"No transcript received. Try again or type your message.");
+      if(captured)$("input").focus();
+    };
+    // A bounded user-initiated session avoids silently leaving the microphone on.
+    voiceTimer=setTimeout(()=>{if(recognition===active)finishVoice()},60000);
     active.start();
   }catch{voiceIdle();voiceStatus("Voice input could not start. Please type or try again.");}
 });

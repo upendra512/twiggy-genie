@@ -28,8 +28,8 @@
     <div id="trace" class="trace hidden"><div class="trace-title">Tool activity <span id="toolCount">0 calls</span></div><div id="toolList"></div></div>
     <form id="composer" class="composer">
       <div class="input-row"><button type="button" id="voice" class="icon-button" aria-label="Speak a message" aria-pressed="false" aria-describedby="voiceStatus" title="Voice input">🎙</button><textarea id="input" aria-label="Message Genie" placeholder="Ask Genie to order something…" rows="1" maxlength="2000" required></textarea><button type="submit" class="primary send" id="send">Send <span aria-hidden="true">↑</span></button></div>
-      <p id="voiceStatus" class="small" role="status" aria-live="polite"></p>
-      <div class="composer-foot"><label><input type="checkbox" id="speak"> Read replies aloud</label><label>Voice <select id="voiceLang" aria-label="Voice language"><option value="en-IN">English / Hinglish</option><option value="hi-IN">Hindi</option></select></label><span>Orders are simulated. No payments.</span></div>
+      <p id="voiceStatus" class="small" role="status" aria-live="polite">Browser speech recognition: choose Indian English or Hindi, then review the transcript before sending.</p>
+      <div class="composer-foot"><label><input type="checkbox" id="speak"> Read replies aloud</label><label>Voice <select id="voiceLang" aria-label="Voice language"><option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option></select></label><span>Orders are simulated. No payments.</span></div>
     </form>
   </section>
   <aside class="sidebar">
