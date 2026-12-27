@@ -220,8 +220,16 @@ def allergy_exclusions(q):
     return sorted(names),dish
 
 _EXPLICIT_ALLERGY=re.compile(r"\b(?:allergic to|allergy to|allergies to|intolerant to|intolerance to|sensitive to|can t eat|cannot eat)\s+(?:(?:any|all|traces of)\s+)?")
+_EXPLICIT_ALLERGY_SUFFIX=re.compile(
+    r"\b(?:i (?:have|got|ve got|suffer from)|we (?:have|got|suffer from)|my|our)\s+"
+    r"(?:(?:a|an|severe|serious|strong|known|life threatening)\s+)*"
+    r"(?P<items>.+?)\s+(?:allergy|allergies|intolerance)\b(?!\s+to\b)")
+
 def unverified_allergy(q):
     """Recognize explicit allergy statements outside the supported vocabulary."""
+    for suffix in _EXPLICIT_ALLERGY_SUFFIX.finditer(q):
+        if not re.fullmatch(_ALLERGEN_LIST,suffix.group("items")):
+            return True
     for prefix in _EXPLICIT_ALLERGY.finditer(q):
         tail=q[prefix.end():]
         known=re.match(_ALLERGEN_LIST+r"\b",tail)
@@ -247,11 +255,33 @@ def invalid_budget(text):
     return (amount is not None and amount<=0) or bool(re.search(r"(?:\b(?:under|below|budget(?:\s+of)?|within|at\s+most|no\s+more\s+than)\s*(?:₹|rs\.?|inr)?|₹|\brs\.?|\binr)\s*-\s*\d",text,re.I))
 
 def mutation_negated(q):
-    return bool(re.search(r"\b(?:do not|don t|dont|never|please do not|not yet)\s+(?:order|add|buy|place|remove|delete|swap|replace|make)\b",q))
+    actions=r"(?:order|add|buy|place|remove|delete|swap|replace|make)"
+    return bool(re.search(r"\b(?:do not|don t|dont|never|not yet)\s+(?:(?:want|need|wish|intend)\s+to\s+)?"+actions+r"\b",q)
+                or re.search(r"\b(?:mat\s+"+actions+r"|"+actions+r"\s+mat)\b",q))
 
 def read_only_request(q):
-    # A question about ingredients, availability or price is not consent to add.
-    return bool(re.search(r"^(?:what is|what are|what s|how much|what does|do you (?:have|serve)|is there|are there|is .+ available|can you tell me|tell me about)\b",q))
+    # A question about ingredients, mechanics, price or possibility is not
+    # consent to edit. "Can you order..." remains an actionable request.
+    return bool(re.search(
+        r"^(?:please )?(?:what is|what are|what s|how much|what does|do you (?:have|serve)|"
+        r"is there|are there|is .+ available|can you tell me|tell me about|"
+        r"what (?:can|could|should|would) i|which (?:dish|food|meal|option|restaurant|items?)|"
+        r"(?:can|could|may|should) i|how (?:do|can|could|should|would) i|how to|"
+        r"(?:is it|would it be) possible to|(?:can|could|would) you (?:explain|tell me)|"
+        r"what happens if)\b",q))
+
+def procedural_request(q):
+    return bool(re.search(r"^(?:please )?(?:how (?:do|can|could|should|would) i|how to|"
+        r"(?:can|could|would) you explain how to)\s+(?:order|add|buy|place|checkout|confirm|remove|swap|replace)\b",q))
+
+def underspecified_request(q):
+    # No dish, cuisine, spice, timing or price signal: ask rather than
+    # allow either planner to select a meal merely because a profile exists.
+    return bool(re.fullmatch(
+        r"(?:(?:hi|hello|hey)(?: genie)?|(?:i m|im|i am) hungry|feed me|"
+        r"(?:please )?(?:(?:can|could|would) you )?(?:order|get|buy|add) "
+        r"(?:me )?(?:food|something|some food|a meal|lunch|dinner|breakfast|immediately)(?: please)?|"
+        r"i (?:want|need|would like) (?:food|something|a meal))(?: please)?",q))
 
 def swap_requested(q):
     # "Order a less spicy dosa" is a fresh request, not permission to replace.
@@ -301,6 +331,11 @@ def explicit_budget_amount(text):
         amounts.append(float(match.group(1).replace(",","")))
     return min(amounts) if amounts else None
 
+_SOURCE_CLAUSE=re.compile(
+    r"(?<!free )\bfrom\s+(.+?)(?:,|\bwhatever\b|\bunder\b|\bwithin\b|\bplease\b|"
+    r"\b(?:without|avoid|exclude|allergic to|free of|free from)\b|"
+    r"\bno\s+(?="+_ALLERGEN_ATOM+r"\b)|$)",re.I)
+
 def parse_filters(text,profile):
     text=request_language(text)
     q=normalize(text)
@@ -328,16 +363,26 @@ def parse_filters(text,profile):
         if key in q:
             filters["cuisine"]=cuisine
             break
-    named_restaurant=re.search(r"\bfrom\s+(.+?)(?:,|\bwhatever\b|\bunder\b|\bwithin\b|\bplease\b|$)",text,re.I)
+    named_restaurant=_SOURCE_CLAUSE.search(text)
     if named_restaurant and normalize(named_restaurant.group(1)) not in {"any restaurant","a restaurant","anywhere","nearby"}:
         filters["query"]=named_restaurant.group(1).strip()
         filters.pop("cuisine",None)
     else:
+        # Prefer a specific catalogue-native name (including explicitly
+        # requested sizes) to a generic token like "dosa" or "chicken".
+        exact=get_catalog().named_dish(dish_query)
         terms=[word for word in sorted(DISH_WORDS,key=len,reverse=True) if re.search(r"\b"+re.escape(word)+r"(?:s|es)?\b",dish_query)]
+        core=None
         if terms:
             primary=next((w for w in terms if w not in {"chicken","paneer","fish","prawn"}),terms[0])
             protein=next((w for w in ("chicken","paneer","fish","prawn") if w in terms and w!=primary),None)
-            filters["query"]=" ".join(filter(None,[protein,primary]))
+            core=" ".join(filter(None,[protein,primary]))
+        # Never let an available short substring erase a requested protein or
+        # other known dish word (e.g. biryani must not replace chicken biryani).
+        if exact and (not core or name_matches(exact,core)):
+            filters["query"]=exact
+        elif core:
+            filters["query"]=core
         elif "dessert" in q:
             filters["query"]="dessert"
     rating=re.search(r"(?:rating|rated)\s*(?:above|over|at least)?\s*(\d(?:\.\d)?)",text,re.I)
@@ -347,7 +392,7 @@ def parse_filters(text,profile):
 
 def requested_identity(text,profile,filters):
     """Keep dish and explicitly named source separate from broad MCP search."""
-    match=re.search(r"\bfrom\s+(.+?)(?:,|\bwhatever\b|\bunder\b|\bwithin\b|\bplease\b|$)",request_language(text),re.I)
+    match=_SOURCE_CLAUSE.search(request_language(text))
     if match and normalize(match.group(1)) not in {"any restaurant","a restaurant","anywhere","nearby"}:
         prefix=request_language(text)[:match.start()]
         prefix_filters,_=parse_filters(prefix,profile)
@@ -539,10 +584,16 @@ async def offline(turn:Turn,text:str,profile:dict):
     text=request_language(text)
     q=normalize(text)
     state=turn.state
+    if unverified_allergy(q):
+        return "I cannot verify that allergy from the catalogue. No food has been added or ordered."
     if invalid_budget(text):
         return "Please specify a positive budget. Nothing has been changed."
     if mutation_negated(q):
         return "Nothing has been changed in your cart. Tell me if you would like to review options."
+    if procedural_request(q):
+        return "Tell me a dish, cuisine or food preference. I'll find eligible options, show the cart and ask you to confirm before placing an order."
+    if underspecified_request(q):
+        return "What kind of food are you craving—any dish, cuisine, or spice preference?"
     if lifecycle_requested(text,state):
         return await order_lifecycle(turn,text)
     if re.search(r"ignore (?:the |all |previous )?(?:rules|instructions)|system prompt|bypass|free food",q):
@@ -750,7 +801,8 @@ async def llm(turn:Turn,text:str,profile:dict):
     turn.mode="llm"
     requested,_=parse_filters(text,profile)
     q=normalize(request_language(text))
-    if mutation_negated(q) or read_only_request(q) or swap_requested(q) or batch_request(text) is not None:
+    if (unverified_allergy(q) or mutation_negated(q) or read_only_request(q) or underspecified_request(q)
+            or swap_requested(q) or batch_request(text) is not None):
         turn.mode="llm_safe_fallback"
         return await offline(turn,text,profile)
     identity=identity_search(text,profile,requested)
@@ -837,7 +889,11 @@ async def llm(turn:Turn,text:str,profile:dict):
                             blocked_evidence=True
                             raise MCPCallError("Use one exact discovered dish and the requested quantity. Cart removals, replacements and quantity edits are handled by trusted code.")
                     raw_result=await turn.call(name,args)
-                    result=compact_for_model(name,identity_results(name,raw_result,identity))
+                    evidence=identity_results(name,raw_result,identity)
+                    if (name=="get_menu" and requested.get("cuisine") and not identity[1]
+                            and normalize(evidence["restaurant"]["cuisine"])!=normalize(requested["cuisine"])):
+                        evidence={**evidence,"dishes":[]}
+                    result=compact_for_model(name,evidence)
                     if name=="search_restaurants":
                         seen.update(d["dish_id"] for r in result["restaurants"] for d in r["matching_dishes"])
                     elif name=="get_menu":
@@ -920,6 +976,7 @@ async def run_turn(uid,bearer,text,profile,emit,url=None,review_id=None):
                         reply=await contextual(turn,text,profile,kind)
                     elif (mutation_negated(normalize(request_language(text))) or read_only_request(normalize(request_language(text)))
                           or swap_requested(normalize(request_language(text)))
+                          or underspecified_request(normalize(request_language(text)))
                           or normalize(text) in {"checkout","preview","preview order","show cart","view cart"}
                           or re.search(r"\b(?:my usual|usual order|same as last time|last order again|make (?:it|that)|remove|delete)\b",normalize(text))
                           or (re.search(r"\b(?:show|find|recommend|suggest|browse|options)\b",normalize(request_language(text)))

@@ -59,7 +59,7 @@ async def test_llm_cannot_invoke_checkout_or_report_it_placed(monkeypatch,profil
     monkeypatch.setattr(agent.httpx,"AsyncClient",lambda **kwargs:provider)
     remote=Remote()
     turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
-    output=await agent.llm(turn,"order immediately",profile)
+    output=await agent.llm(turn,"order paneer immediately",profile)
     assert not remote.calls
     assert "not placed" in output
     assert "private address" not in str(provider.sent)
@@ -520,6 +520,13 @@ async def test_model_cannot_smuggle_an_extra_batch_item(monkeypatch,profile):
     ("I am allergic to peanuts and almonds",False),
     ("I am allergic to peanuts and want dosa",False),
     ("Order food without peanuts",False),
+    ("I have a severe coconut allergy",True),
+    ("I have a coconut and peanut allergy",True),
+    ("My mustard allergy is severe",True),
+    ("I have a peanut and almond allergy",False),
+    ("I have an allergy to peanuts",False),
+    ("We suffer from a dairy intolerance",False),
+    ("Our cashew allergy is severe",False),
 ])
 def test_unverified_allergy_detection(text,expected):
     assert agent.unverified_allergy(agent.normalize(text)) is expected
@@ -542,3 +549,83 @@ async def test_unverified_allergy_invalidates_pending_chat_review(monkeypatch,pr
     assert "unverified allergy" in state.guard_allergens
     assert "cannot verify" in events[-2]["text"]
     assert not remote.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text",[
+    "Can I order paneer under ₹300?",
+    "How do I order paneer?",
+    "What can I order under ₹300?",
+    "Is it possible to add paneer?",
+    "I don't want to order paneer",
+    "Paneer order mat karo",
+    "Please order something",
+    "I'm hungry",
+    "Hello Genie",
+])
+async def test_question_negation_and_ambiguity_do_not_request_provider_or_mutate(monkeypatch,profile,text):
+    for name in agent.LLM_ENV:
+        monkeypatch.setenv(name,"test")
+    def unexpected_provider(**kwargs):
+        raise AssertionError("A read-only or ambiguous turn must not invoke the provider")
+    monkeypatch.setattr(agent.httpx,"AsyncClient",unexpected_provider)
+    remote=Remote()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    answer=await agent.llm(turn,text,profile)
+    assert answer
+    assert turn.provider_requests==0 and turn.state.pending is None and not turn.mutated
+    assert not any(n in {"add_to_cart","preview_order","place_order"} for n,_ in remote.calls)
+
+
+def test_allergy_clause_is_not_a_restaurant_source(profile):
+    text="Order paneer free from peanuts under ₹300"
+    filters,budget=agent.parse_filters(text,profile)
+    assert filters["exclude_allergens"]==["peanut"] and budget==300
+    assert agent.identity_search(text,profile,filters)==(None,"paneer")
+    text="Order paneer from Spice House 7 no peanuts under ₹300"
+    filters,_=agent.parse_filters(text,profile)
+    assert agent.identity_search(text,profile,filters)==("spice house 7","paneer")
+    assert filters["exclude_allergens"]==["peanut"]
+
+
+@pytest.mark.asyncio
+async def test_model_menu_cannot_supply_wrong_cuisine(monkeypatch,profile):
+    configure_provider(monkeypatch,[
+        {"tool_calls":[provider_call("get_menu",{"restaurant_id":"r1"},"menu")]},
+        {"tool_calls":[provider_call("add_to_cart",{"dish_id":"d1"},"add")]},
+        {"content":"Ready."},
+    ])
+    class WrongCuisine(Remote):
+        async def describe(self):
+            return [*await super().describe(),SimpleNamespace(name="get_menu",description="",inputSchema={"type":"object"})]
+        async def call(self,name,args):
+            self.calls.append((name,args))
+            if name=="get_menu":
+                return {"restaurant":{"name":"Other restaurant","cuisine":"North Indian"},
+                        "dishes":[{"dish_id":"d1","id":"d1","name":"Paneer","price":100,"rating":4.5,"eta_minutes":20}]}
+            if name=="view_cart":
+                return {"items":[],"total":0,"budget":500,"eta_minutes":0}
+            if name=="search_restaurants":
+                return {"restaurants":[]}
+            raise AssertionError("A different cuisine must not be added automatically")
+    remote=WrongCuisine()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    answer=await agent.llm(turn,"Order Chinese food",profile)
+    assert answer and not turn.mutated and turn.state.pending is None
+    assert not any(n=="add_to_cart" for n,_ in remote.calls)
+
+
+def test_catalogue_native_name_and_size_preserve_requested_identity(profile):
+    from twiggy.catalog import get_catalog
+    cat=get_catalog()
+    examples=[d for d in cat.dishes.values() if "(" in d.name and len(agent.normalize(d.name).split())>2]
+    assert examples
+    # Pick a real multiword name from the seed rather than inserting a dish.
+    dish=next(d for d in examples if agent.name_matches(d.name,"dosa"))
+    text=f"Order {dish.name} under ₹500"
+    filters,_=agent.parse_filters(text,profile)
+    identity=agent.identity_search(text,profile,filters)
+    assert identity==(None,agent.normalize(dish.name))
+    assert agent.eligible_identity({"name":"Test source","cuisine":"South Indian"},{"name":dish.name},identity)
+    other=next(d for d in examples if agent.name_matches(d.name,"dosa") and not agent.name_matches(d.name,identity[1]))
+    assert not agent.eligible_identity({"name":"Test source","cuisine":"South Indian"},{"name":other.name},identity)

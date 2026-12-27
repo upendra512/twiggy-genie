@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
@@ -86,6 +87,15 @@ class Catalog:
         self.dishes={d.id:d for d in dishes}
         if len(self.restaurants)!=len(restaurants) or len(self.dishes)!=len(dishes):
             raise ValueError("Duplicate catalogue identifiers")
+        # Index the actual seed names once, including their un-sized names.
+        # Scan all cities so a named dish unavailable in the current city
+        # remains an exact request rather than becoming a generic substitute.
+        self.dish_names=set()
+        for dish in dishes:
+            full=normalize(dish.name)
+            base=normalize(re.sub(r"\s*\([^()]*\)\s*$","",dish.name))
+            self.dish_names.update(n for n in (full,base) if n)
+        self.max_dish_words=max((len(n.split()) for n in self.dish_names),default=0)
         self.menus=defaultdict(list)
         for dish in dishes:
             if dish.restaurant_id not in self.restaurants:
@@ -98,6 +108,16 @@ class Catalog:
             k:(sum(r.lat for r in rows)/len(rows),sum(r.lng for r in rows)/len(rows))
             for k,rows in cities.items()
         }
+
+    def named_dish(self,text: str) -> str|None:
+        """Return the longest contiguous name actually present in the seed."""
+        words=normalize(text).split()
+        for length in range(min(len(words),self.max_dish_words),0,-1):
+            for start in range(len(words)-length+1):
+                phrase=" ".join(words[start:start+length])
+                if phrase in self.dish_names:
+                    return phrase
+        return None
 
     @classmethod
     def load(cls,root: Path):
