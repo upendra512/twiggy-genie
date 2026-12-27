@@ -1,6 +1,7 @@
 """Single deployable ASGI app. Run: uvicorn twiggy.app:app."""
 import asyncio
 import json
+import httpx
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated,Literal
@@ -11,7 +12,7 @@ from pydantic import BaseModel,Field
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from sqlalchemy.exc import SQLAlchemyError
-from twiggy import commerce,db
+from twiggy import commerce,db,voice
 from twiggy.agent import run_turn,state_for
 from twiggy.auth import AuthError,Profile,create_identity,login,resolve_token
 from twiggy.catalog import get_catalog
@@ -98,6 +99,37 @@ def signup(request:Signup):
 @app.post("/api/auth/login")
 def login_user(request:Login):
     return {"token":login(request.email,request.password)}
+
+@app.get("/api/voice/status")
+def voice_status(uid:UserID):
+    return {"gnani_enabled":voice.enabled()}
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(request:Request,uid:UserID,language:Literal["indic-auto","hi-IN","en-IN"]="indic-auto"):
+    if not voice.enabled():
+        raise HTTPException(503,"Gnani is not enabled; use browser speech or type")
+    if request.headers.get("content-type","").split(";")[0].strip()!="audio/wav":
+        raise HTTPException(415,"Expected audio/wav")
+    data=bytearray()
+    try:
+        async with asyncio.timeout(10):
+            async for chunk in request.stream():
+                if len(data)+len(chunk)>voice.MAX_BYTES:
+                    raise HTTPException(413,"Recording exceeds 15 seconds")
+                data.extend(chunk)
+    except asyncio.TimeoutError:
+        raise HTTPException(408,"Audio upload timed out") from None
+    try:
+        seconds=voice.duration(bytes(data))
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from None
+    if not await asyncio.to_thread(voice.reserve,seconds):
+        raise HTTPException(429,"Gnani demo credit cap reached; use browser speech or type")
+    try:
+        transcript=await asyncio.wait_for(voice.transcribe(bytes(data),language),25)
+    except (httpx.HTTPError,ValueError,TypeError,KeyError,asyncio.TimeoutError):
+        raise HTTPException(502,"Gnani transcription unavailable; use browser speech or type") from None
+    return {"transcript":transcript}
 
 @app.get("/api/profile")
 def profile(uid:UserID):

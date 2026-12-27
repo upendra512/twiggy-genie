@@ -81,6 +81,13 @@ class OrderItem(Base):
     quantity: Mapped[int] = mapped_column(Integer)
     unit_price_paise: Mapped[int] = mapped_column(Integer)
 
+class VoiceQuota(Base):
+    """Persistent lifetime reservation counter for optional Gnani credits."""
+    __tablename__ = "voice_quota"
+    id: Mapped[int] = mapped_column(Integer,primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer,default=0)
+    seconds: Mapped[int] = mapped_column(Integer,default=0)
+
 def make_engine(url: str):
     if url.startswith("postgres://"):
         url = url.replace("postgres://","postgresql+psycopg://",1)

@@ -79,6 +79,47 @@ async def check_voice(browser,issues):
     await voice.screenshot(path=OUT/"voice-transcript.png",full_page=True)
     await voice.close()
 
+async def check_gnani_recording(browser,issues):
+    page=await browser.new_page(viewport={"width":1280,"height":900})
+    page.on("pageerror",lambda err:issues.append(str(err)))
+    # Real recorder/PCM encoding; synthetic audio and a mocked transcription
+    # response deliberately avoid microphone permissions and provider credits.
+    await page.add_init_script(script="""(() => {
+        Object.defineProperty(navigator.mediaDevices,"getUserMedia",{value:async ()=>{
+            const context=new AudioContext();
+            await context.resume();
+            const tone=context.createOscillator(),dest=context.createMediaStreamDestination();
+            tone.connect(dest);tone.start();
+            window.syntheticAudio=context;
+            return dest.stream;
+        }});
+    })()""")
+    async def status(route):
+        await route.fulfill(json={"gnani_enabled":True})
+    await page.route("**/api/voice/status",status)
+    calls=[]
+    async def transcribe(route):
+        raw=route.request.post_data_buffer
+        assert raw[:4]==b"RIFF" and raw[8:12]==b"WAVE" and len(raw)>44
+        assert route.request.headers["content-type"]=="audio/wav"
+        calls.append(route.request.url)
+        await route.fulfill(json={"transcript":"Order paneer under 300"})
+    await page.route("**/api/voice/transcribe?*",transcribe)
+    await page.goto(BASE)
+    await page.get_by_role("button",name="Start ordering").click()
+    await expect(page.get_by_label("Speech input provider")).to_have_value("gnani")
+    await page.get_by_role("button",name="Speak a message").click()
+    await expect(page.locator("#voiceStatus")).to_contain_text("Recording for Gnani")
+    await expect(page.get_by_role("button",name="Send")).to_be_disabled()
+    await page.wait_for_timeout(500)
+    await page.get_by_role("button",name="Stop voice input").click()
+    await expect(page.get_by_role("textbox",name="Message Genie")).to_have_value("Order paneer under 300",timeout=15000)
+    await expect(page.locator("#voiceStatus")).to_contain_text("Review it")
+    assert len(calls)==1 and "language=indic-auto" in calls[0]
+    await expect(page.locator("#cartItems")).to_contain_text("basket is empty")
+    await expect(page.locator("#confirmBlock")).to_be_hidden()
+    await page.close()
+
 async def check_read_only(browser,issues):
     page=await browser.new_page(viewport={"width":1280,"height":900})
     page.on("pageerror",lambda err:issues.append(str(err)))
@@ -192,6 +233,7 @@ async def main():
         await page.screenshot(path=OUT/"group-host.png",full_page=True)
         await guest.close()
         await check_voice(browser,issues)
+        await check_gnani_recording(browser,issues)
         await check_read_only(browser,issues)
         assert not issues,issues
         mobile=await browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
