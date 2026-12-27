@@ -117,7 +117,10 @@ async def main():
         await page.get_by_role("button",name="Save profile").click()
         await expect(page.locator("#profileInfo")).to_contain_text("₹350")
         # Contextual suggestions must not mutate without an explicit selection.
-        await page.locator("#input").fill("Suggest breakfast under ₹200")
+        # Keep the group scenario's explicit chat limit aligned with the
+        # host's saved cap. An earlier tighter chat cap correctly blocks
+        # previewing guest additions above that cap.
+        await page.locator("#input").fill("Suggest breakfast under ₹350")
         await page.locator("#send").click()
         await expect(page.locator("#messages")).to_contain_text("Nothing has been added",timeout=30000)
         await expect(page.locator("#cartItems")).to_contain_text("basket is empty")
