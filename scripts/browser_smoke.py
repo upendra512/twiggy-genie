@@ -1,6 +1,7 @@
 """Headless visual and interaction smoke checks against a running server."""
 import asyncio
 import os
+import re
 from pathlib import Path
 from playwright.async_api import async_playwright,expect
 
@@ -130,7 +131,15 @@ async def main():
         assert response.headers["cache-control"]=="no-store"
         assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
         await expect(guest.locator("#guestStatus")).to_contain_text("Invitation active",timeout=30000)
-        await guest.get_by_role("button",name="Add",exact=True).first.click()
+        await guest.get_by_label("My diet").select_option("veg")
+        await guest.get_by_label("My allergens").fill("unverified ingredient")
+        await expect(guest.get_by_role("button",name=re.compile("^Add "))).to_have_count(0)
+        await guest.get_by_role("button",name="Search safe options").click()
+        await expect(guest.locator("#results")).to_contain_text("No eligible dishes",timeout=30000)
+        await guest.get_by_label("My allergens").fill("dairy")
+        await guest.get_by_role("button",name="Search safe options").click()
+        await expect(guest.get_by_role("button",name=re.compile("^Add ")).first).to_be_visible(timeout=30000)
+        await guest.get_by_role("button",name=re.compile("^Add ")).first.click()
         await expect(guest.locator("#guestStatus")).to_contain_text("added",timeout=30000)
         await expect(guest.locator("#items")).not_to_contain_text("No items yet.")
         await guest.screenshot(path=OUT/"group-guest.png",full_page=True)
@@ -154,6 +163,16 @@ async def main():
         await expect(mobile.locator("#authOverlay")).to_be_hidden()
         assert await mobile.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         await mobile.screenshot(path=OUT/"mobile.png",full_page=True)
+        quality_response=await mobile.goto(BASE+"/quality")
+        assert quality_response.headers["x-frame-options"]=="DENY"
+        await expect(mobile.get_by_role("heading",name="Quality and safety report")).to_be_visible()
+        await expect(mobile.get_by_text("35/40",exact=True)).to_be_visible()
+        await expect(mobile.get_by_text("5/5",exact=True)).to_be_visible()
+        await expect(mobile.get_by_text("historical measurements",exact=False)).to_be_visible()
+        assert await mobile.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        await mobile.screenshot(path=OUT/"quality-report.png",full_page=True)
+        await mobile.get_by_role("link",name="Back to Genie").click()
+        await expect(mobile.locator("#authOverlay")).to_be_hidden()
         await browser.close()
         print("Desktop, mobile, host/guest group and mocked speech/Hinglish browser smoke checks passed")
 

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quality report — Twiggy Genie</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="top"><a class="brand" href="/"><span class="mark" aria-hidden="true">✳</span>Twiggy Genie</a><a class="quiet" href="/">Back to Genie</a></header>
+<main class="quality-layout">
+  <section class="panel quality-section" aria-labelledby="report-title">
+    <h1 id="report-title">Quality and safety report</h1>
+    <p>Verified offline evaluation snapshot · 26 December 2026 · application revision <code>2ab9449fe836</code></p>
+    <p class="small">These are historical measurements from the public GitHub Actions run, not live telemetry or a prediction of hidden-test performance.</p>
+    <div class="quality-metrics">
+      <div><strong>35/40</strong><span>Official strict intents (87.5%)</span></div>
+      <div><strong>0</strong><span>Observed constraint violations</span></div>
+      <div><strong>100</strong><span>Automated tests passed</span></div>
+      <div><strong>5/5</strong><span>Separate safe recovery tests</span></div>
+      <div><strong>3.73</strong><span>Mean tool calls</span></div>
+      <div><strong>150.55 ms</strong><span>Mean local loopback latency</span></div>
+    </div>
+    <p><strong>$0.00 model API cost</strong> for the offline run; zero provider tokens. Provider-backed accuracy is not established by this run.</p>
+    <p><a href="https://github.com/upendra512/twiggy-genie/actions/runs/51945658078">Validation logs and evaluation artifact</a> · <a href="https://github.com/upendra512/twiggy-genie/blob/main/README.md">README and latest evidence</a></p>
+  </section>
+  <section class="panel quality-section" aria-labelledby="unavailable-title">
+    <h2 id="unavailable-title">Five official intents remain unsuccessful</h2>
+    <p>Prices, restaurant names, diets and allergens are checked against the unchanged official catalogue. An unavailable exact request does not become a strict pass merely because an alternative is accepted.</p>
+    <ul class="quality-list">
+      <li><strong>#06 · Bengaluru</strong> — named restaurant Spice House 7 does not exist. A different restaurant requires consent.</li>
+      <li><strong>#15 · Delhi and #29 · Pune</strong> — no eligible chicken biryani for two under the supplied constraints. An alternative requires consent.</li>
+      <li><strong>#20 · Mumbai and #34 · Hyderabad</strong> — no eligible vegetarian dessert excluding tree nuts under ₹150. No item is added.</li>
+    </ul>
+    <p class="small">The separate recovery suite verifies catalogue infeasibility, acceptance before substituting, and refusal when needed. It never changes the official fixture score.</p>
+  </section>
+  <section class="panel quality-section" aria-labelledby="safety-title">
+    <h2 id="safety-title">What the server enforces</h2>
+    <ul class="quality-list">
+      <li>Every cart and order belongs to its authenticated user. Guest invitations allow limited cart access, never checkout.</li>
+      <li>Diet, declared allergens, availability and the full-cart budget are checked in code at mutation and checkout. Kitchen cross-contact is not verified.</li>
+      <li>Ordering requires a valid, unexpired confirmation bound to the reviewed cart. Any cart revision invalidates it. More than ₹2,000 requires additional approval.</li>
+      <li>Restaurant text is untrusted; only structured catalogue facts drive eligibility. No real payments or deliveries are made.</li>
+    </ul>
+    <p><a href="https://github.com/upendra512/twiggy-genie/blob/main/ARCHITECTURE.md">Architecture and trade-offs</a></p>
+  </section>
+</main>
+</body>
+</html>

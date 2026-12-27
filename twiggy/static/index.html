@@ -10,7 +10,7 @@
 <body>
 <header class="top">
   <a class="brand" href="/" aria-label="Twiggy Genie"><span class="mark">✳</span><span>Twiggy<span class="brand-light"> Genie</span></span></a>
-  <div class="header-right"><span id="profileBadge" class="status">● Connected when signed in</span><button id="logout" class="quiet hidden">Sign out</button></div>
+  <div class="header-right"><a class="quiet" href="/quality">Quality report</a><span id="profileBadge" class="status">● Connected when signed in</span><button id="logout" class="quiet hidden">Sign out</button></div>
 </header>
 <main class="layout">
   <section class="chat panel">
@@ -58,6 +58,7 @@
       <label>Allergens (comma separated)<input id="allergens" placeholder="Peanuts, dairy, shellfish"></label><label>Delivery address (optional)<input id="address" maxlength="500" placeholder="Area or neighbourhood"></label></div>
       <div id="authError" class="error" role="alert"></div><button type="submit" id="authSubmit" class="primary full">Start ordering</button><button type="button" id="cancelEdit" class="quiet full hidden">Cancel</button>
     </form>
+    <p><a href="/quality">See evaluation evidence</a></p>
   </div>
 </div>
 </body>

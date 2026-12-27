@@ -46,7 +46,7 @@ class SecurityHeadersMiddleware:
                 headers["Referrer-Policy"]="no-referrer"
                 if path.startswith("/api/") or path.rstrip("/")=="/mcp" or path=="/group":
                     headers["Cache-Control"]="no-store"
-                if path in {"/","/group"}:
+                if path in {"/","/group","/quality"}:
                     headers["X-Frame-Options"]="DENY"
                     headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
             await send(message)
@@ -168,13 +168,26 @@ def guest_cart(invite:GroupToken):
 def guest_search(invite:GroupToken,query:str=""):
     return private_json(commerce.group_search(invite,query[:120]))
 
-class GroupAddition(BaseModel):
+class GuestPreferences(BaseModel):
+    diet:Literal["veg","jain","eggetarian","nonveg"]|None=None
+    exclude_allergens:list[Annotated[str,Field(min_length=1,max_length=80)]]=Field(default_factory=list,max_length=20)
+
+class GroupSearch(GuestPreferences):
+    query:str=Field(default="",max_length=120)
+
+# Use a JSON body for optional guest restrictions rather than exposing them
+# in URLs. Keep the original GET search for existing clients.
+@app.post("/api/group/search")
+def guest_filtered_search(data:GroupSearch,invite:GroupToken):
+    return private_json(commerce.group_search(invite,data.query,data.diet,data.exclude_allergens))
+
+class GroupAddition(GuestPreferences):
     dish_id:str=Field(min_length=1,max_length=100)
     quantity:int=Field(default=1,ge=1,le=10)
 
 @app.post("/api/group/items")
 def add_group_item(data:GroupAddition,invite:GroupToken):
-    return private_json(commerce.group_add(invite,data.dish_id,data.quantity))
+    return private_json(commerce.group_add(invite,data.dish_id,data.quantity,data.diet,data.exclude_allergens))
 
 @app.get("/api/cart")
 def cart(uid:UserID):
@@ -283,6 +296,10 @@ def index():
 @app.get("/group",response_class=HTMLResponse)
 def group_page():
     return FileResponse(STATIC/"group.html",headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+
+@app.get("/quality",response_class=HTMLResponse)
+def quality_page():
+    return FileResponse(STATIC/"quality.html")
 
 if STATIC.is_dir():
     app.mount("/static",StaticFiles(directory=STATIC),name="static")

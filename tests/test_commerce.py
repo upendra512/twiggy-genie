@@ -319,7 +319,7 @@ def test_private_http_responses_are_not_cacheable_and_duplicate_bearers_rejected
     assert duplicate.status_code==401 and duplicate.headers["cache-control"]=="no-store"
     unauthorized=client.post("/mcp",json={})
     assert unauthorized.status_code==401 and unauthorized.headers["cache-control"]=="no-store"
-    for path in ("/","/group"):
+    for path in ("/","/group","/quality"):
         response=client.get(path)
         assert response.status_code==200
         assert response.headers["x-frame-options"]=="DENY"
@@ -482,3 +482,64 @@ def test_unrecognized_allergy_fails_closed_for_search_and_cart(identities):
     with pytest.raises(commerce.CommerceError) as exc:
         commerce.add_to_cart(other,safe["id"])
     assert exc.value.code=="UNVERIFIED_ALLERGEN"
+
+
+@pytest.mark.skipif(not Path("data").exists(),reason="Official dataset required")
+def test_group_guest_restrictions_are_rechecked_without_rewriting_host_policy(identities):
+    from fastapi.testclient import TestClient
+    from twiggy.app import app
+    from twiggy.policy import violations
+    token=create_identity(Profile(diet="nonveg",allergens=["peanut"],city="Bengaluru",budget=5000))
+    uid=resolve_token("Bearer "+token)
+    client=TestClient(app)
+    invite=commerce.create_group(uid)["invite"]
+    headers={"X-Group-Invite":invite}
+    cat=get_catalog()
+    dishes=[dish for dish in cat.dishes.values()
+            if cat.restaurants[dish.restaurant_id].city=="Bengaluru"
+            and cat.restaurants[dish.restaurant_id].is_open
+            and not violations("nonveg",["peanut"],dish.policy)]
+    nonveg=next(d for d in dishes if d.veg_type=="nonveg")
+    dairy=next(d for d in dishes if d.veg_type in {"veg","jain"} and allergen_matches(["milk"],d.allergens or []))
+    before=commerce.add_to_cart(uid,nonveg.id)
+    approval=commerce.preview_order(uid)
+    # A guest may have a stricter profile than the host, but cannot change
+    # existing food or loosen any owner restrictions.
+    filters={"diet":"veg","exclude_allergens":["dairy"]}
+    search=client.post("/api/group/search",headers=headers,json=filters)
+    assert search.status_code==200 and search.headers["cache-control"]=="no-store"
+    results=[d for r in search.json()["restaurants"] for d in r["matching_dishes"]]
+    assert results
+    assert all(not violations("veg",["milk","peanut"],cat.dishes[d["id"]].policy) for d in results)
+    for blocked,expected in [(nonveg,"DIET_VIOLATION"),(dairy,"ALLERGEN_VIOLATION")]:
+        response=client.post("/api/group/items",headers=headers,json={"dish_id":blocked.id,**filters})
+        assert response.status_code==400 and response.json()["error"]==expected
+        assert commerce.view_cart(uid)==before
+    safe=results[0]
+    invalid=client.post("/api/group/items",headers=headers,json={"dish_id":safe["id"],"diet":"anything"})
+    assert invalid.status_code==422
+    unknown={"exclude_allergens":["unverified ingredient"]}
+    result=client.post("/api/group/search",headers=headers,json=unknown)
+    assert result.status_code==200 and result.json()["restaurants"]==[]
+    blocked=client.post("/api/group/items",headers=headers,json={"dish_id":safe["id"],**unknown})
+    assert blocked.status_code==400 and blocked.json()["error"]=="UNVERIFIED_ALLERGEN"
+    assert commerce.view_cart(uid)==before
+    allowed=client.post("/api/group/items",headers=headers,json={"dish_id":safe["id"],**filters})
+    assert allowed.status_code==200
+    assert allowed.json()["revision"]>before["revision"]
+    assert any(i["dish_id"]==nonveg.id for i in allowed.json()["items"])
+    assert commerce.profile_view(uid)["diet"]=="nonveg"
+    assert commerce.profile_view(uid)["allergens"]==["peanut"]
+    with db.session() as session:
+        assert session.get(db.CartPolicy,uid) is None
+    with pytest.raises(commerce.CommerceError) as exc:
+        commerce.place_order(uid,approval["confirmation_id"])
+    assert exc.value.code=="INVALID_CONFIRMATION"
+    # A guest explicitly selecting nonveg cannot override the host's allergy.
+    peanut=next(d for d in cat.dishes.values()
+                if cat.restaurants[d.restaurant_id].city=="Bengaluru"
+                and cat.restaurants[d.restaurant_id].is_open
+                and d.policy.available and allergen_matches(["peanut"],d.allergens or []))
+    response=client.post("/api/group/items",headers=headers,json={"dish_id":peanut.id,"diet":"nonveg"})
+    assert response.status_code==400 and response.json()["error"]=="ALLERGEN_VIOLATION"
+    assert commerce.view_cart(uid)==allowed.json()

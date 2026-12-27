@@ -286,20 +286,33 @@ def group_cart(token):
     with session() as db:
         return _snapshot(db,_group_owner(db,token))
 
-def group_search(token,query=""):
+def group_search(token,query="",diet=None,exclude_allergens=None):
     with session() as db:
         u=_group_owner(db,token)
         cart=_snapshot(db,u)
         remaining=cart["budget"]-cart["total"]
         if remaining<=0:
             return {"restaurants":[]}
-        return {"restaurants":get_catalog().search(u,**_cart_filters(db,u,{"query":query,"max_price":remaining,"limit":15}))}
+        return {"restaurants":get_catalog().search(u,**_cart_filters(db,u,{"query":query,"max_price":remaining,"limit":15,"diet":diet,"exclude_allergens":exclude_allergens}))}
 
-def group_add(token,dish_id,quantity=1):
+def group_add(token,dish_id,quantity=1,diet=None,exclude_allergens=None):
     if not 1<=quantity<=10:
         raise CommerceError("INVALID_QUANTITY","Guest additions must contain 1 to 10 items")
     with session(write=True) as db:
         u=_group_owner(db,token,True)
+        # Guest restrictions apply only to the requested dish. The host's
+        # saved and cart-scoped restrictions still apply to the entire basket
+        # in _edit_cart. Never persist a guest's private preferences.
+        if diet is not None or exclude_allergens:
+            dish=get_catalog().dishes.get(dish_id)
+            if dish is None:
+                raise CommerceError("DISH_NOT_FOUND","Dish not found")
+            try:
+                errors=violations(diet or "nonveg",exclude_allergens or (),dish.policy)
+            except ValueError as exc:
+                raise CommerceError("INVALID_ALLERGEN","Allergen names must not be empty") from exc
+            if errors:
+                raise CommerceError(errors[0],"Dish violates your selected restrictions")
         return _edit_cart(db,u,dish_id,quantity)
 
 def _quote_hash(cart:dict) -> str:
