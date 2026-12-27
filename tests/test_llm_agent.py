@@ -656,4 +656,4 @@ def test_catalogue_plural_alias_preserves_multiword_and_size(profile):
     plural=re.sub(r" dosa(?=\s*\()", " dosas",candidate.name,flags=re.I)
     filters,_=agent.parse_filters(f"Order two {plural} under ₹500",profile)
     assert filters["query"]==agent.normalize(candidate.name)
-    assert agent.requested_quantity(f"Order two {plural} under ₹500")==2
+    assert agent.requested_quantity(agent.normalize(f"Order two {plural} under ₹500"))==2
