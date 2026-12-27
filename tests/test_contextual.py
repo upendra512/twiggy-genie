@@ -120,6 +120,9 @@ async def test_weather_failure_is_cached_and_suggestions_disclose_fallback(monke
     assert len(calls)==1
     class Catalogue:
         city_centers={"delhi":(28.61,77.2)}
+        def named_dish(self,text):
+            assert "weather" in text
+            return None
     monkeypatch.setattr(agent,"get_catalog",lambda:Catalogue())
     class Remote:
         async def call(self,name,args):

@@ -67,6 +67,27 @@ async def check_voice(browser,issues):
     await voice.screenshot(path=OUT/"voice-transcript.png",full_page=True)
     await voice.close()
 
+async def check_read_only(browser,issues):
+    page=await browser.new_page(viewport={"width":1280,"height":900})
+    page.on("pageerror",lambda err:issues.append(str(err)))
+    await page.goto(BASE)
+    await page.get_by_role("button",name="Start ordering").click()
+    await expect(page.locator("#authOverlay")).to_be_hidden()
+    await page.get_by_role("textbox",name="Message Genie").fill("Can I order paneer?")
+    await page.get_by_role("button",name="Send").click()
+    await expect(page.locator("#messages")).to_contain_text("Here are safe options",timeout=30000)
+    await expect(page.get_by_role("button",name="Send")).to_be_enabled()
+    await expect(page.locator("#cartItems")).to_contain_text("basket is empty")
+    await expect(page.locator("#confirmBlock")).to_be_hidden()
+    await page.get_by_role("textbox",name="Message Genie").fill("Please order something")
+    await page.get_by_role("button",name="Send").click()
+    await expect(page.locator("#messages")).to_contain_text("What kind of food are you craving",timeout=30000)
+    await expect(page.get_by_role("button",name="Send")).to_be_enabled()
+    await expect(page.locator("#cartItems")).to_contain_text("basket is empty")
+    await expect(page.locator("#tracking")).to_be_hidden()
+    await page.screenshot(path=OUT/"read-only-clarification.png",full_page=True)
+    await page.close()
+
 async def main():
     async with async_playwright() as p:
         browser=await p.chromium.launch(headless=True)
@@ -159,6 +180,7 @@ async def main():
         await page.screenshot(path=OUT/"group-host.png",full_page=True)
         await guest.close()
         await check_voice(browser,issues)
+        await check_read_only(browser,issues)
         assert not issues,issues
         mobile=await browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
         await mobile.goto(BASE)
@@ -177,7 +199,7 @@ async def main():
         await mobile.get_by_role("link",name="Back to Genie").click()
         await expect(mobile.locator("#authOverlay")).to_be_hidden()
         await browser.close()
-        print("Desktop, mobile, host/guest group and mocked speech/Hinglish browser smoke checks passed")
+        print("Desktop, mobile, host/guest group, read-only/clarification and mocked speech/Hinglish browser smoke checks passed")
 
 if __name__=="__main__":
     asyncio.run(main())
