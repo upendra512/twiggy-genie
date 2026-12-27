@@ -91,11 +91,22 @@ class Catalog:
         # Scan all cities so a named dish unavailable in the current city
         # remains an exact request rather than becoming a generic substitute.
         self.dish_names=set()
+        aliases=defaultdict(set)
         for dish in dishes:
             full=normalize(dish.name)
             base=normalize(re.sub(r"\s*\([^()]*\)\s*$","",dish.name))
             self.dish_names.update(n for n in (full,base) if n)
-        self.max_dish_words=max((len(n.split()) for n in self.dish_names),default=0)
+            if base:
+                last=base.split()[-1]
+                if not last.endswith("s"):
+                    plural=base+("es" if last.endswith(("ch","sh","x","z")) else "s")
+                    aliases[plural].add(base)
+                    if full.startswith(base+" "):
+                        aliases[plural+full[len(base):]].add(full)
+        # Only unambiguous aliases from actual seed names; literal names win.
+        self.dish_aliases={alias:next(iter(names)) for alias,names in aliases.items()
+                           if len(names)==1 and alias not in self.dish_names}
+        self.max_dish_words=max((len(n.split()) for n in self.dish_names | self.dish_aliases.keys()),default=0)
         self.menus=defaultdict(list)
         for dish in dishes:
             if dish.restaurant_id not in self.restaurants:
@@ -117,6 +128,8 @@ class Catalog:
                 phrase=" ".join(words[start:start+length])
                 if phrase in self.dish_names:
                     return phrase
+                if phrase in self.dish_aliases:
+                    return self.dish_aliases[phrase]
         return None
 
     @classmethod

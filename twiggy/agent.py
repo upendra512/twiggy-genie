@@ -503,7 +503,7 @@ async def contextual(turn:Turn,text:str,profile:dict,kind:str):
                             **{k:filters[k] for k in ("diet","exclude_allergens") if k in filters}} for d in selected]
     prefix=f"Here are available {requested} ideas"
     if weather:
-        prefix+=f" for {profile['city']} ({weather['temperature']}°C, {weather['kind']} conditions; Open-Meteo)"
+        prefix+=f" for {profile['city']} ({weather['temperature']}°C, {weather['kind']} forecast; {weather['source']}, summarized)"
     elif kind=="weather":
         prefix+=" (current weather unavailable, using local meal time instead)"
     return prefix+": "+"; ".join(f"{i+1}. {d['name']} ₹{d['price']} ({d['eta_minutes']} min)" for i,d in enumerate(selected))+". Which option would you like? Nothing has been added."
@@ -852,7 +852,11 @@ async def llm(turn:Turn,text:str,profile:dict):
                 answer=message.get("content") or "What else would you like to order?"
                 if re.search(r"order (?:has been |was )?placed|successfully ordered|i(?: have|'ve) placed",answer,re.I):
                     return "I have not placed an order. Choose an item and confirm the checkout preview first."
-                return answer
+                # A text-only model reply is not proof of availability, price,
+                # ETA, or cart state. Complete using the grounded deterministic
+                # planner, which also respects explicit read-only/ambiguity gates.
+                turn.mode="llm_safe_fallback"
+                return await offline(turn,text,profile)
             messages.append({"role":"assistant","content":message.get("content"),"tool_calls":calls})
             for call in calls[:5]:
                 name=call["function"]["name"]

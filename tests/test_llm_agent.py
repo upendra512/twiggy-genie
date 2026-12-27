@@ -629,3 +629,31 @@ def test_catalogue_native_name_and_size_preserve_requested_identity(profile):
     assert agent.eligible_identity({"name":"Test source","cuisine":"South Indian"},{"name":dish.name},identity)
     other=next(d for d in examples if agent.name_matches(d.name,"dosa") and not agent.name_matches(d.name,identity[1]))
     assert not agent.eligible_identity({"name":"Test source","cuisine":"South Indian"},{"name":other.name},identity)
+
+@pytest.mark.asyncio
+async def test_model_text_only_availability_claim_is_not_returned(monkeypatch,profile):
+    configure_provider(monkeypatch,[{"content":"Imaginary paneer costs ₹1 and arrives in 1 minute."}])
+    class NoAvailability(Remote):
+        async def call(self,name,args):
+            self.calls.append((name,args))
+            if name=="view_cart":return {"items":[],"total":0,"budget":500,"eta_minutes":0}
+            if name=="search_restaurants":return {"restaurants":[]}
+            raise AssertionError("No speculative cart mutation")
+    remote=NoAvailability()
+    turn=agent.Turn(agent.ChatState(),remote,lambda _:None)
+    answer=await agent.llm(turn,"Order paneer",profile)
+    assert "Imaginary" not in answer
+    assert "couldn't find" in answer.casefold()
+    assert turn.mode=="llm_safe_fallback" and turn.provider_requests==1
+    assert not turn.mutated and turn.state.pending is None
+
+def test_catalogue_plural_alias_preserves_multiword_and_size(profile):
+    import re
+    from twiggy.catalog import get_catalog
+    cat=get_catalog()
+    candidate=next(d for d in cat.dishes.values()
+                   if re.search(r" dosa\s*\(",d.name,re.I))
+    plural=re.sub(r" dosa(?=\s*\()", " dosas",candidate.name,flags=re.I)
+    filters,_=agent.parse_filters(f"Order two {plural} under ₹500",profile)
+    assert filters["query"]==agent.normalize(candidate.name)
+    assert agent.requested_quantity(f"Order two {plural} under ₹500")==2

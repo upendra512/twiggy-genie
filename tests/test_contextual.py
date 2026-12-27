@@ -81,6 +81,7 @@ async def test_weather_success_is_coalesced_and_only_coarse_city_coordinates_are
     # Import the module rather than the agent's identically named function.
     monkeypatch.setattr(module,"CACHE",{})
     monkeypatch.setattr(module,"CACHE_LOCKS",{})
+    monkeypatch.setattr(module,"MET_CACHE",{})
     requests=[]
     class Reply:
         def raise_for_status(self): pass
@@ -94,7 +95,7 @@ async def test_weather_success_is_coalesced_and_only_coarse_city_coordinates_are
             return Reply()
     monkeypatch.setattr(module.httpx,"AsyncClient",lambda **kw:Client())
     results=await asyncio.gather(*[module.city_weather("Delhi",(28.61234,77.20123)) for _ in range(6)])
-    assert results==[{"temperature":32,"kind":"rainy"}]*6
+    assert results==[{"temperature":32,"kind":"rainy","source":"Open-Meteo"}]*6
     assert len(requests)==1
     assert requests[0][1]=={"latitude":28.61,"longitude":77.2,"current":"temperature_2m,weather_code"}
     assert await module.city_weather("delhi",(28.61234,77.20123))==results[0]
@@ -107,6 +108,7 @@ async def test_weather_failure_is_cached_and_suggestions_disclose_fallback(monke
     from twiggy import contextual as module, agent
     monkeypatch.setattr(module,"CACHE",{})
     monkeypatch.setattr(module,"CACHE_LOCKS",{})
+    monkeypatch.setattr(module,"MET_CACHE",{})
     calls=[]
     class Client:
         async def __aenter__(self): return self
@@ -117,7 +119,7 @@ async def test_weather_failure_is_cached_and_suggestions_disclose_fallback(monke
     monkeypatch.setattr(module.httpx,"AsyncClient",lambda **kw:Client())
     assert await module.city_weather("Delhi",(28.61,77.2)) is None
     assert await module.city_weather("Delhi",(28.61,77.2)) is None
-    assert len(calls)==1
+    assert len(calls)==2
     class Catalogue:
         city_centers={"delhi":(28.61,77.2)}
         def named_dish(self,text):
@@ -132,7 +134,7 @@ async def test_weather_failure_is_cached_and_suggestions_disclose_fallback(monke
     turn=Turn(ChatState(),Remote(),lambda _:None)
     text=await agent.contextual(turn,"Suggest food for the weather",{"budget":300,"city":"Delhi"},"weather")
     assert "weather unavailable" in text and "Nothing has been added" in text
-    assert len(turn.state.suggestions)==1 and len(calls)==1
+    assert len(turn.state.suggestions)==1 and len(calls)==2
 
 @pytest.mark.parametrize("utterance,expected,query",[
     ("Order gluten-free dosa without peanuts",{"gluten","peanut"},"dosa"),
@@ -155,3 +157,58 @@ def test_quantity_and_budget_phrasing():
     assert explicit_budget_amount("no more than 275")==275
     assert invalid_budget("order dosa under ₹0")
     assert invalid_budget("order dosa under ₹-50")
+
+@pytest.mark.asyncio
+async def test_weather_secondary_honors_expiry_and_conditional_cache(monkeypatch):
+    import httpx
+    from email.utils import format_datetime
+    from datetime import timedelta
+    from twiggy import contextual as module
+    monkeypatch.setattr(module,"CACHE",{})
+    monkeypatch.setattr(module,"CACHE_LOCKS",{})
+    monkeypatch.setattr(module,"MET_CACHE",{})
+    calls=[]
+    expiry=format_datetime(datetime.now(timezone.utc)+timedelta(hours=1))
+    class Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self,*args): pass
+        async def get(self,url,params,headers=None):
+            calls.append((url,params,headers))
+            if "open-meteo.com" in url:
+                raise httpx.ConnectTimeout("primary unavailable")
+            request=httpx.Request("GET",url)
+            if headers.get("If-Modified-Since"):
+                return httpx.Response(304,request=request,headers={"Expires":expiry})
+            return httpx.Response(200,request=request,headers={"Expires":expiry,"Last-Modified":expiry},
+                json={"properties":{"timeseries":[{"data":{"instant":{"details":{"air_temperature":24}},
+                      "next_1_hours":{"summary":{"symbol_code":"rain"}}}}]}})
+    monkeypatch.setattr(module.httpx,"AsyncClient",lambda **kw:Client())
+    expected={"temperature":24,"kind":"rainy","source":"MET Norway"}
+    assert await module.city_weather("Delhi",(28.612345,77.20123))==expected
+    assert len(calls)==2 and calls[1][1]=={"lat":28.61,"lon":77.2}
+    assert "github.com/upendra512/twiggy-genie" in calls[1][2]["User-Agent"]
+    assert module.MET_CACHE["delhi"][0]-module.time.monotonic()>3500
+    module.CACHE.clear()
+    assert await module.city_weather("Delhi",(28.61,77.2))==expected
+    assert len(calls)==3  # no repeat MET request before Expires
+    module.CACHE.clear()
+    old=module.MET_CACHE["delhi"]
+    module.MET_CACHE["delhi"]=(0,*old[1:])
+    assert await module.city_weather("Delhi",(28.61,77.2))==expected
+    assert len(calls)==5 and calls[-1][2]["If-Modified-Since"]==expiry
+
+@pytest.mark.asyncio
+async def test_malformed_forecast_never_becomes_a_weather_fact(monkeypatch):
+    import httpx
+    from twiggy import contextual as module
+    monkeypatch.setattr(module,"CACHE",{})
+    monkeypatch.setattr(module,"CACHE_LOCKS",{})
+    monkeypatch.setattr(module,"MET_CACHE",{})
+    class Client:
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+        async def get(self,url,**kwargs):
+            return httpx.Response(200,request=httpx.Request("GET",url),
+                json={"current":{"temperature_2m":"NaN","weather_code":0},"properties":{"timeseries":[]}})
+    monkeypatch.setattr(module.httpx,"AsyncClient",lambda **kw:Client())
+    assert await module.city_weather("Delhi",(28.61,77.2)) is None
